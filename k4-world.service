@@ -1,0 +1,28 @@
+[Unit]
+Description=K4 WorldView propagation data
+After=network.target
+
+[Service]
+Type=simple
+User=k4user
+Group=k4user
+WorkingDirectory=/opt/k4-world
+RuntimeDirectory=k4-world
+RuntimeDirectoryMode=0700
+UMask=0077
+Nice=12
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ReadWritePaths=/var/local/k4-world /run/k4-world
+Environment=PYTHONPATH=/opt/k4-wspr
+ExecStart=/usr/bin/python3 -s -B /opt/k4-world/worldservice.py
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=6s
+
+[Install]
+WantedBy=multi-user.target

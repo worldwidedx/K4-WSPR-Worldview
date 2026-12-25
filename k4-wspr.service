@@ -1,0 +1,30 @@
+[Unit]
+Description=K4 WSPR station
+After=network.target
+
+[Service]
+Type=notify
+User=k4user
+Group=k4user
+WorkingDirectory=/opt/k4-wspr
+RuntimeDirectory=k4-wspr
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=restart
+Environment=HOME=/run/k4-wspr TMPDIR=/run/k4-wspr
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ReadWritePaths=/var/local/k4-wspr /run/k4-wspr
+WatchdogSec=6s
+TimeoutStopSec=12s
+ExecStart=/usr/bin/python3 -E -s -B /opt/k4-wspr/station.py
+ExecStopPost=/usr/bin/python3 -E -s -B /opt/k4-wspr/station.py --recover
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
