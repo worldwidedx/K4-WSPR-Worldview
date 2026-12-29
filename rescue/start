@@ -1,0 +1,10 @@
+#!/bin/bash
+# Run with bash from the writable SystemRescue boot drive.
+set -euo pipefail
+cd -- "$(dirname -- "$0")"
+[[ $EUID == 0 && -d /run/archiso/bootmnt ]] || { echo "Boot SystemRescue first."; exit 1; }
+sha256sum --strict -c SHA256SUMS
+python3 -I -B offline.py
+echo "The K4 disk is unmounted. Boot from the internal disk next."
+read -r -p "Press Enter to reboot or type stay to keep the console open: " answer
+if [[ -z $answer ]]; then systemctl reboot; fi

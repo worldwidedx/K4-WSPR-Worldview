@@ -4,67 +4,43 @@ Two native Elecraft K4 applications, usable without a PC. WSPR runs the station�
 
 ## Install, update, or uninstall
 
-WSPR and WorldView share one installation and one **Fn** button. Choose the procedure that matches your K4.
+WSPR and WorldView share one **Fn** button. Use [SystemRescue for the first install](#install-with-systemrescue), then use the K4 front panel to [update](#update-from-usb) or [uninstall](#uninstall). You won’t need a K4 Linux password or SSH.
 
-| What you want to do | Where to start |
-| --- | --- |
-| Add both apps for the first time | [Install on the K4](#install-on-the-k4) using the K4 Linux shell |
-| Update v0.2.1 or later | [Update from USB](#update-from-usb) on the front panel |
-| Update v0.1.x, v0.2.0, or a build without USB updates | [Update from the K4 shell](#update-from-the-k4-shell) |
-| Remove both apps | [Uninstall](#uninstall) from Setup or the K4 shell |
+### Install with SystemRescue
 
-**Get the package.** Obtain `K4-WSPR-Install.zip` from the maintainer. GitHub’s **Code → Download ZIP** contains source code only. Developers can [build the package](#developer-build) locally.
+**Prepare the USB stick**
 
-**Before making changes**, save any pending settings and leave the K4 in receive. If WSPR is installed, open **Fn → WSPR**. Stop any calibration, tap **Halt Tx** if shown, then **Stop Monitor** if shown. **Back** leaves monitoring and armed transmissions running.
+1. Reuse the writable SystemRescue stick from the [K4 MIDI and Keyboard Mapper](https://github.com/worldwidedx/K4-MIDI-Keyboard-Mapper#1-make-the-bootable-installer-usb). To make a new one, download [SystemRescue for amd64](https://www.system-rescue.org/Download/) and follow the [USB instructions](https://www.system-rescue.org/Installing-SystemRescue-on-a-USB-memory-stick/). On Windows, choose **ISO Image mode** in Rufus. **Creating a new boot stick erases the selected drive.**
+2. Download [**K4-WSPR-SystemRescue.zip**](dist/K4-WSPR-SystemRescue.zip) and check its [SHA-256 checksum](dist/K4-WSPR-SystemRescue.zip.sha256). Extract it to the top level of the stick. You should see `K4-WSPR/start` beside the other files in `K4-WSPR`. Leave the inner `K4-WSPR-Install.zip` zipped. Eject the stick.
 
-### Install on the K4
+**Install on the K4**
 
-First installation requires root access to the K4 Linux shell. The front USB updater becomes available after installation. The target needs x86-64 K4 Linux, Python 3.7+, Qt 5.14.2, the shared K4 Fn row API v1, one free Fn slot and the existing `k4user` account. The FT8 app is optional.
-
-1. Extract `K4-WSPR-Install.zip` on your computer. Transfer the entire `K4-WSPR` folder to a temporary directory on the K4. Keep a copy on your computer for recovery.
-2. In the K4 shell, open the transferred `K4-WSPR` folder. Check that `install.py`, `manifest.json` and `payload/` are together. Run the following as root, continuing only if the self-test passes.
+1. Shut down the K4 normally. Connect a USB keyboard, a display that shows the boot menu and the stick. Power on, boot from USB and choose **Boot SystemRescue using default options**.
+2. At the rescue prompt, enter this one command.
 
    ```sh
-   python3 install.py selftest && python3 install.py install
+   bash /run/archiso/bootmnt/K4-WSPR/start
    ```
 
-3. The installer starts `k4-wspr.service` and `k4-world.service`. Restart the K4 normally, then open **Fn**. Tap **WSPR** to open WSPR or hold it for about 0.6 seconds to open WorldView.
+3. Choose the K4’s internal **ext4** root partition from the list. Check the partition and hostname shown after the read-only check. If both are correct, type the exact **INSTALL** confirmation shown. If unsure, press **Ctrl+C** before confirming.
+4. Wait for the installation and unmount to finish. Press **Enter** to reboot from the internal disk. Open **Fn** and tap **WSPR** for WSPR or hold it for WorldView.
 
-If the installer reports existing application files, check the installed version and use the appropriate update procedure. Keep the existing files in place.
+The installer needs one free Fn slot. It reuses the shared Fn row and locked service account or creates them if missing. It stops if WSPR is already installed. The installer has been tested on simulated K4 filesystems. A first install on a physical K4 is still pending.
 
 ### Update from USB
 
-1. Copy the newer, signed **`K4-WSPR-Install.zip`** to the top level of a flash drive with a single FAT32 volume. Keep the exact filename and leave the ZIP intact.
-2. Insert the drive in the K4’s **front USB port**. On the front display, open **Fn → WSPR → Setup → Upgrade from USB**. WorldView’s **Setup** offers the same option.
-3. Compare **Installed** and **Available**. Once the K4 verifies the signature, tap **Install Upgrade**. The updater accepts only a newer version with a compatible file inventory.
-4. Leave the drive connected until the front display restarts. Remove the drive, then restart the K4 normally so both the front and HDMI displays load the new plug-ins.
+1. Get the newer signed `K4-WSPR-Install.zip` from inside the new SystemRescue package. Copy that file **unopened** to the top level of a single-volume FAT32 drive.
+2. Save settings and stop calibration. In WSPR, tap **Halt Tx** and **Stop Monitor** if shown. Leave the K4 in receive.
+3. With the K4 running normally, insert the drive in the **front USB port**. In either app, tap **Setup → Upgrade from USB**. Check the two versions and tap **Install Upgrade**.
+4. Leave the drive connected until the front display restarts. Remove it and restart the K4 normally to reload both displays.
 
-If the drive is missing, check the port, filename and FAT32 volume, then tap **Check Again**. If the updater reports an incompatible package, use the shell procedure below.
-
-### Update from the K4 shell
-
-Use this procedure for v0.1.x or v0.2.0, the move from two Fn buttons to one, or an installation without **Upgrade from USB**. These older versions can have a different set of installed files.
-
-1. Transfer the extracted **new** package to the K4. Also copy the `manifest.json` from the **currently installed** package to a separate location on the K4.
-2. In the new `K4-WSPR` folder, run the following as root. Replace the example paths with the old manifest and a new backup directory. The installer checks the installed files against the old manifest, then creates the backup directory itself.
-
-   ```sh
-   python3 install.py upgrade \
-     --previous /path/to/previous/manifest.json \
-     --backup /path/to/new-backup
-   ```
-
-3. Restart the K4 normally and verify both apps open from **Fn**. Save the backup and previous package on your computer.
+For v0.1.x, v0.2.0 or a build without the updater, see [older installations](docs/legacy-install.md).
 
 ### Uninstall
 
-1. On the front display, open **Fn → WSPR → Setup → Uninstall**, or open **Setup → Uninstall** in WorldView.
-2. Review the installed version. Tap **Uninstall Both Apps** to remove WSPR, WorldView, their services and their shared button. **Cancel** returns to Setup without changes.
-3. Wait for the front display to restart, then restart the K4 normally. Verify that the WSPR button is gone from **Fn**. The shared Fn row and other apps remain installed.
+Stop calibration, transmission and monitoring as above. On the front display, open either app and tap **Setup → Uninstall → Uninstall Both Apps**. Wait for the display to restart, then restart the K4 normally.
 
-**If Setup has no Uninstall button**, transfer the extracted package matching the installed version to the K4. From its `K4-WSPR` folder, run `python3 install.py remove` as root, then restart the K4 normally.
-
-**What stays on the radio?** Updates and removal preserve settings, saved logins, calibration, reports and alert history under `/var/local/k4-wspr` and `/var/local/k4-world`. Uninstall removes cached propagation tables. It does not erase personal data.
+The shared Fn row and other apps stay installed. Updates and removal preserve settings, saved logins, calibration, reports and alert history.
 
 ## WorldView HF planning
 
@@ -150,6 +126,8 @@ On the operating screen, tap the power value for all ten K4 settings. The select
 ### Developer build
 
 The commands below produce `build/K4-WSPR-WorldView-dev.zip` for local shell installation. For a signed release, set the version in `wspr_update.py` and replace the final command with `python3 package.py --sign`. This also produces `build/K4-WSPR-Install.zip` for the front USB updater. The signing key stays outside the project.
+
+Run `python3 -B rescue/build.py` after signing to create the SystemRescue ZIP and checksum in `dist/`. The builder checks the signed ZIP and the shared Fn host from the adjacent K4-FT8 checkout.
 
 Run in WSL in this workspace. Uses the adjacent K4 Firmware/K4-FT8 sources and runtime cache, K4-WSJT-X, K4-DXCluster offscreen backend, QEMU and /var/tmp/k4-ft8-sdk. The decoder uses the default WSJT-X Fano path without optional Fortran OSD and pins the Debian FFTW runtime by checksum.
 
