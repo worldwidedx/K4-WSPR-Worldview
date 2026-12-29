@@ -6,9 +6,27 @@ WorldView’s [propagation maps](#worldview-hf-planning) show expected signal st
 
 For current conditions, WorldView estimates maximum usable frequency (MUF) from **KC2G** ionospheric data and displays NOAA’s **D-RAP** absorption and **OVATION** aurora maps.
 
+[Install with SystemRescue](#install-with-systemrescue) · [Update from USB](#update-from-usb) · [Uninstall](#uninstall)
+
+## Screenshots
+
+Select a screenshot to see the full K4 display. These examples use sample station data.
+
+### WSPR
+
+| Waterfall and decodes | Receive and transmit paths | Band hopping |
+|:---:|:---:|:---:|
+| [![WSPR waterfall and two decoded 20 m beacons](docs/screenshots/wspr-monitor.png)](docs/screenshots/wspr-monitor.png) | [![WSPR map with received stations in teal and reports of transmitted beacons in gold](docs/screenshots/wspr-map.png)](docs/screenshots/wspr-map.png) | [![WSPR schedule with separate band selections for sunrise, day, sunset and night](docs/screenshots/wspr-schedule.png)](docs/screenshots/wspr-schedule.png) |
+
+### WorldView
+
+| 20 m reliability | Best band by destination | 24-hour path forecast |
+|:---:|:---:|:---:|
+| [![WorldView map of predicted 20 m FT8 reliability from grid FN42](docs/screenshots/worldview-reliability.png)](docs/screenshots/worldview-reliability.png) | [![Full-screen WorldView map colored by the most reliable HF band](docs/screenshots/worldview-best-band.png)](docs/screenshots/worldview-best-band.png) | [![Hourly P.533 reliability across ten bands from FN42 to IO91](docs/screenshots/worldview-path.png)](docs/screenshots/worldview-path.png) |
+
 ## Install, update, or uninstall
 
-WSPR and WorldView share one **Fn** button. Use [SystemRescue for the first install](#install-with-systemrescue), then use the K4 front panel to [update](#update-from-usb) or [uninstall](#uninstall). You won’t need a K4 Linux password or SSH.
+WSPR and WorldView share one **Fn** button. Use SystemRescue for the first install, then use the K4 front panel to update or uninstall. You won’t need a K4 Linux password or SSH.
 
 ### Install with SystemRescue
 
