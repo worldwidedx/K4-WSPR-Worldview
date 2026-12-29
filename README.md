@@ -2,7 +2,69 @@
 
 Two native Elecraft K4 applications, usable without a PC. WSPR runs the station’s WSPR sessions. WorldView brings station activity together on a map that answers two questions when you walk back into the shack. What did my antenna hear? Who heard me?
 
-Requirements recovered from the [original K4 discussion](codex://threads/01a28caa-f72a-70a3-bed9-cb26bc0fdf90) and updated here. Development starts with standalone WSPR.
+## Install, update, or uninstall
+
+WSPR and WorldView share one installation and one **Fn** button. Choose the procedure that matches your K4.
+
+| What you want to do | Where to start |
+| --- | --- |
+| Add both apps for the first time | [Install on the K4](#install-on-the-k4) using the K4 Linux shell |
+| Update v0.2.1 or later | [Update from USB](#update-from-usb) on the front panel |
+| Update v0.1.x, v0.2.0, or a build without USB updates | [Update from the K4 shell](#update-from-the-k4-shell) |
+| Remove both apps | [Uninstall](#uninstall) from Setup or the K4 shell |
+
+**Get the package.** Obtain `K4-WSPR-Install.zip` from the maintainer. GitHub’s **Code → Download ZIP** contains source code only. Developers can [build the package](#developer-build) locally.
+
+**Before making changes**, save any pending settings and leave the K4 in receive. If WSPR is installed, open **Fn → WSPR**. Stop any calibration, tap **Halt Tx** if shown, then **Stop Monitor** if shown. **Back** leaves monitoring and armed transmissions running.
+
+### Install on the K4
+
+First installation requires root access to the K4 Linux shell. The front USB updater becomes available after installation. The target needs x86-64 K4 Linux, Python 3.7+, Qt 5.14.2, the shared K4 Fn row API v1, one free Fn slot and the existing `k4user` account. The FT8 app is optional.
+
+1. Extract `K4-WSPR-Install.zip` on your computer. Transfer the entire `K4-WSPR` folder to a temporary directory on the K4. Keep a copy on your computer for recovery.
+2. In the K4 shell, open the transferred `K4-WSPR` folder. Check that `install.py`, `manifest.json` and `payload/` are together. Run the following as root, continuing only if the self-test passes.
+
+   ```sh
+   python3 install.py selftest && python3 install.py install
+   ```
+
+3. The installer starts `k4-wspr.service` and `k4-world.service`. Restart the K4 normally, then open **Fn**. Tap **WSPR** to open WSPR or hold it for about 0.6 seconds to open WorldView.
+
+If the installer reports existing application files, check the installed version and use the appropriate update procedure. Keep the existing files in place.
+
+### Update from USB
+
+1. Copy the newer, signed **`K4-WSPR-Install.zip`** to the top level of a flash drive with a single FAT32 volume. Keep the exact filename and leave the ZIP intact.
+2. Insert the drive in the K4’s **front USB port**. On the front display, open **Fn → WSPR → Setup → Upgrade from USB**. WorldView’s **Setup** offers the same option.
+3. Compare **Installed** and **Available**. Once the K4 verifies the signature, tap **Install Upgrade**. The updater accepts only a newer version with a compatible file inventory.
+4. Leave the drive connected until the front display restarts. Remove the drive, then restart the K4 normally so both the front and HDMI displays load the new plug-ins.
+
+If the drive is missing, check the port, filename and FAT32 volume, then tap **Check Again**. If the updater reports an incompatible package, use the shell procedure below.
+
+### Update from the K4 shell
+
+Use this procedure for v0.1.x or v0.2.0, the move from two Fn buttons to one, or an installation without **Upgrade from USB**. These older versions can have a different set of installed files.
+
+1. Transfer the extracted **new** package to the K4. Also copy the `manifest.json` from the **currently installed** package to a separate location on the K4.
+2. In the new `K4-WSPR` folder, run the following as root. Replace the example paths with the old manifest and a new backup directory. The installer checks the installed files against the old manifest, then creates the backup directory itself.
+
+   ```sh
+   python3 install.py upgrade \
+     --previous /path/to/previous/manifest.json \
+     --backup /path/to/new-backup
+   ```
+
+3. Restart the K4 normally and verify both apps open from **Fn**. Save the backup and previous package on your computer.
+
+### Uninstall
+
+1. On the front display, open **Fn → WSPR → Setup → Uninstall**, or open **Setup → Uninstall** in WorldView.
+2. Review the installed version. Tap **Uninstall Both Apps** to remove WSPR, WorldView, their services and their shared button. **Cancel** returns to Setup without changes.
+3. Wait for the front display to restart, then restart the K4 normally. Verify that the WSPR button is gone from **Fn**. The shared Fn row and other apps remain installed.
+
+**If Setup has no Uninstall button**, transfer the extracted package matching the installed version to the K4. From its `K4-WSPR` folder, run `python3 install.py remove` as root, then restart the K4 normally.
+
+**What stays on the radio?** Updates and removal preserve settings, saved logins, calibration, reports and alert history under `/var/local/k4-wspr` and `/var/local/k4-world`. Uninstall removes cached propagation tables. It does not erase personal data.
 
 ## WorldView HF planning
 
@@ -33,8 +95,6 @@ With Solar data on, WorldView checks the [NOAA monthly solar-cycle prediction](h
 Planning frequencies in MHz are 1.84, 3.57, 5.36, 7.10, 10.12, 14.10, 18.10, 21.10, 24.93 and 28.20. They are representative samples, not suggested operating frequencies. The SNR-only assumptions are SSB +10 dB in 2400 Hz, CW +3 dB in 500 Hz, FT8 −21 dB and WSPR −30 dB in 2500 Hz. The last two are approximations using the [WSJT-X reference bandwidth](https://wsjt.sourceforge.io/wsjtx-main_en.html). They do not simulate decoders or multipath tolerance. Predictions describe typical monthly conditions, not the chance of completing a QSO now.
 
 A single low-priority worker shares cached results between displays. A 10° preview refines through 6° to 2° while selected. On HDMI all five prediction layers use the actual display size and interpolate directly from the model grid. A tapped point uses its own coordinates. Background work pauses for WSPR transmission, calibration and around decode boundaries. Fast rotation can show previews. Missing model inputs are reported separately.
-
-**Upgrading from v0.1.x or v0.2.0** requires the local upgrade installer with the previous manifest and backup directory. The USB updater checks for matching file inventories. The v0.2.1 inventory excludes monthly ITU tables. Keep the previous package and backup off the K4 after verifying the upgrade.
 
 ## Development build
 
@@ -87,24 +147,9 @@ The directional estimate samples KC2G MUF and foF2 contours at path midpoints on
 
 On the operating screen, tap the power value for all ten K4 settings. The selection sets both the requested K4 output and the power encoded in the beacon. Right-click the waterfall or hold a finger still for half a second to place the red Tx marker. A quick tap or drag leaves it alone. Use minus or plus for 1 Hz steps, or hold to repeat. Tap the frequency for optional numeric entry. The 1400–1600 Hz audio range defaults to 1500 Hz. These adjustments save immediately on the operating screen and apply to the next eligible transmission. During preparation or transmission, the frequency control shows Next when you pick a new frequency. The current waveform stays unchanged. Power remains locked until the rig returns to receive. Changes in Setup wait for Save. Before each beacon or Tune, WSPR sets the K4 power and checks the readback (37 dBm requests 5 W via PC050L). It restores the previous power afterward if the dial and requested power are unchanged and the rig is in receive.
 
-### Package and recovery
-
-The development archive targets x86-64 K4 Linux with Python 3.7+, Qt 5.14.2, the shared K4 Fn row API v1, one free Fn slot and its existing restricted k4user account. The FT8 application itself is not a runtime dependency. This is a local Linux installer, not a bootable USB image. Keep the extracted package for removal. The installer rejects existing application files.
-
-From the extracted K4-WSPR directory, run `python3 install.py selftest` for a temporary filesystem check. On a supported target, `python3 install.py install` as root installs and starts k4-wspr.service and k4-world.service. Restart the radio normally to load the shared WSPR / WorldView button. With the radio in receive and the app stopped, `python3 install.py remove` disables both services and removes matching files. A normal restart unloads the plug-ins. Station data including any saved login stays private under /var/local/k4-wspr.
-
-### Upgrade and uninstall from the K4
-
-WSPR and WorldView share one installation. Open **Setup** in either app. Save any pending changes, stop monitoring and calibration, turn off TX and leave the K4 in receive. Both operations restart the front display. Saved settings, credentials, calibration, reports and history remain on the radio.
-
-- **Upgrade from USB** checks a signed `K4-WSPR-Install.zip` at the top level of a single FAT32 volume in the front port. Keep the ZIP intact. Review both versions and tap **Install Upgrade**. Only a newer release is accepted. Leave the drive connected until the display restarts.
-- **Uninstall** asks for confirmation before removing both apps, their two services and their shared Fn button. **Cancel** returns to Setup. The shared Fn row and other apps stay installed.
-
-For the one-time move from two Fn buttons to one, or for builds without those controls, stop WSPR in receive and run `python3 install.py upgrade --previous /path/to/previous/manifest.json --backup /path/to/new-backup`. All previous files must match. Restart the radio normally to load both services and plug-ins. Keep the backup and previous package.
-
-Release builds use WSL. Set the new version in `wspr_update.py`, run `python3 build_hf.py` to fetch and compile the pinned ITU sources, then `python3 build.py`, followed by `python3 package.py --sign`. The signing key stays outside the project. The unsigned development ZIP cannot be used for a front USB upgrade.
-
 ### Developer build
+
+The commands below produce `build/K4-WSPR-WorldView-dev.zip` for local shell installation. For a signed release, set the version in `wspr_update.py` and replace the final command with `python3 package.py --sign`. This also produces `build/K4-WSPR-Install.zip` for the front USB updater. The signing key stays outside the project.
 
 Run in WSL in this workspace. Uses the adjacent K4 Firmware/K4-FT8 sources and runtime cache, K4-WSJT-X, K4-DXCluster offscreen backend, QEMU and /var/tmp/k4-ft8-sdk. The decoder uses the default WSJT-X Fano path without optional Fortran OSD and pins the Debian FFTW runtime by checksum.
 
@@ -113,6 +158,7 @@ python3 transport.py
 python3 decoder.py
 python3 integration.py
 FULL_WSPR=1 python3 -m unittest -v test_station
+python3 build_hf.py
 python3 build.py
 python3 package.py
 ```
