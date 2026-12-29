@@ -1,6 +1,10 @@
 # K4 WSPR and K4 WorldView
 
-Two native Elecraft K4 applications, usable without a PC. WSPR runs the station’s WSPR sessions. WorldView brings station activity together on a map that answers two questions when you walk back into the shack. What did my antenna hear? Who heard me?
+**WSPR** and **WorldView** run directly on the Elecraft K4 without a PC. WSPR receives and transmits beacons. WorldView maps the stations you heard and those that heard you, so you can compare recent reports with predicted HF openings.
+
+WorldView’s [propagation maps](#worldview-hf-planning) show expected signal strength, path reliability and the best band from your station. Tap a destination to compare bands over the next 24 hours. The K4 calculates these predictions locally using the **ITU-R P.533** HF propagation model and the **ITU-R P.372** radio noise model.
+
+For current conditions, WorldView estimates maximum usable frequency (MUF) from **KC2G** ionospheric data and displays NOAA’s **D-RAP** absorption and **OVATION** aurora maps.
 
 ## Install, update, or uninstall
 
