@@ -1,6 +1,7 @@
 #pragma once
 #include "spotmap.h"
 #include "idleatlas.h"
+#include "hfdetail.h"
 #include "maintenance.h"
 #include "stationkeyboard.h"
 #include "displaytarget.h"
@@ -156,6 +157,7 @@ class WorldPanel final:public QWidget {
     void send(QString op){
         if(socket.state()!=QLocalSocket::ConnectedState)return;
         QJsonObject cmd{{"op",op},{"rev",rev}};
+        if(op=="poll")cmd["visible"]=isVisible();
         if(op=="settings")cmd["settings"]=draft;
         if(op=="close")cmd["position"]=map->view();
         socket.write(QJsonDocument(cmd).toJson(QJsonDocument::Compact)+"\n");
@@ -163,9 +165,11 @@ class WorldPanel final:public QWidget {
     Maintenance *maintenance=nullptr;
     IdleAtlas *idleAtlas;
     bool idleSession=false;
+#include "hfsetup.h"
+#include "hfpanel.h"
     void page(QWidget *w){
         maintenance->setVisible(w==maintenance);
-        for(auto p:{screen,setup,keyboard,inboxPage,openingPage,stationPage,alertPage,areasPage,clearPage,displayPage,showPage,bandPage,triggerPage,static_cast<QWidget*>(idleAtlas)})p->setVisible(p==w);
+        for(auto p:{screen,setup,keyboard,inboxPage,openingPage,stationPage,alertPage,areasPage,clearPage,displayPage,showPage,bandPage,triggerPage,hfMenu,hfDetail,hfSetup,hfRules,hfChoices,static_cast<QWidget*>(idleAtlas)})p->setVisible(p==w);
     }
     void toggleFull(){
         fullscreen=!fullscreen;
@@ -181,15 +185,19 @@ class WorldPanel final:public QWidget {
     }
     void choose(QString value){
         if(mode!="Conditions")previous=mode;
+        front.select("","",0);front.playing=false;
         mode=value;cursor=0;playing=false;summaryOpen=true;
         map->dismiss();render();
     }
     void pick(QString b){
-        selected=b;
+        if(front.view.isEmpty())selected=b;
+        else manualPrediction=b;
         if(mode=="Solar" || mode=="Activity")mode="Conditions";
         map->dismiss();render();
     }
     void resetDefaults(){
+        front.select("","",0);front.playing=false;
+        manualPrediction.clear();
         selected=settings["band"].toString("All");
         mode=settings["view"].toString("Conditions");
         if(!settings["regional"].toBool())region=false;
@@ -213,6 +221,7 @@ class WorldPanel final:public QWidget {
             metrics[k]=b;
         }
         muf=button(screen,{590,38,163,55},"MUF",[this]{
+            if(!front.view.isEmpty()){choose("Conditions");return;}
             if(mode=="Conditions")choose(previous=="Conditions"?"WSPR":previous);
             else choose("Conditions");
         },true);
@@ -242,6 +251,8 @@ class WorldPanel final:public QWidget {
             bandButtons[b]=button(screen,{32+i*87,455,83,50},i?b+"m":b,[this,b]{pick(b);});
             bandButtons[b]->setObjectName("mapBand"+b);
         }
+        bandButtons["60"]=button(screen,{32,455,77,50},"60m",[this]{pick("60");});
+        bandButtons["60"]->hide();
         for(int i=0;i<4;i++){
             auto k=tabs[i];
             tabButtons[k]=button(screen,{32+i*132,516,126,51},k,[this,k]{choose(k);},true);
@@ -294,8 +305,8 @@ class WorldPanel final:public QWidget {
     InboxView inboxView=Active;
     QVector<QPushButton*> inboxTabs;
     QWidget *clearPage;
-    QPushButton *clearHistory,*confirmClear,*cancelClear;
-    QLabel *clearSummary,*clearWarning,*emptyInbox;
+    QPushButton *inboxBack,*clearHistory,*confirmClear,*cancelClear;
+    QLabel *clearTitle,*clearSummary,*clearWarning,*clearDetails,*clearKeep,*emptyInbox;
     QString clearToken;
     void selectInbox(InboxView view){
         inboxView=view;offset=0;requestId=-1;inboxOrder.clear();inboxError.clear();
@@ -309,11 +320,11 @@ class WorldPanel final:public QWidget {
     }
     void makeClearPage(){
         clearPage=new QWidget(this);clearPage->setGeometry(rect());
-        label(clearPage,{36,40,948,54},"Opening alerts   /   Clear history",23,"#ffce5e");
+        clearTitle=label(clearPage,{36,40,948,54},"Opening alerts   /   Clear history",23,"#ffce5e");
         clearSummary=label(clearPage,{36,144,948,56},"",25);
         clearWarning=label(clearPage,{36,212,948,48},"",19,"#ffcd77");
-        label(clearPage,{36,278,948,48},"Saved details for these alerts will also be deleted. This cannot be undone.",18);
-        label(clearPage,{36,333,948,48},"Active openings, WSPR reports and alert settings will stay on the K4.",18,"#afcadd");
+        clearDetails=label(clearPage,{36,278,948,48},"Saved details for these alerts will also be deleted. This cannot be undone.",18);
+        clearKeep=label(clearPage,{36,333,948,48},"Active openings, WSPR reports and alert settings will stay on the K4.",18,"#afcadd");
         cancelClear=button(clearPage,{36,493,204,60},"Cancel",[this]{finishClear("");});
         confirmClear=button(clearPage,{643,493,345,60},"Delete inactive alerts",[this]{
             if(fixture){
@@ -332,7 +343,7 @@ class WorldPanel final:public QWidget {
     }
     void makeInbox(){
         makeClearPage();
-        button(inboxPage,{32,40,111,51},"Back",[this]{
+        inboxBack=button(inboxPage,{32,40,111,51},"Back",[this]{
             requestId=-1;
             if(idleSession){page(idleAtlas);idleAtlas->sync(state,now(),true);}
             else{page(screen);render();}
@@ -365,14 +376,19 @@ class WorldPanel final:public QWidget {
         }
         emptyInbox=label(inboxPage,{32,278,960,62},"",22,"#afcadd");
         emptyInbox->setAlignment(Qt::AlignCenter);
-        for(int i=0;i<6;++i){
+        setInboxRows(6);
+        inboxNote=label(inboxPage,{32,510,661,60},"",16,"#acc9d9");
+        newer=button(inboxPage,{702,516,138,49},"Previous",[this]{offset=qMax(0,offset-inboxRows.size());refreshInbox();});
+        older=button(inboxPage,{854,516,138,49},"Next",[this]{offset+=inboxRows.size();refreshInbox();});
+    }
+    void setInboxRows(int count){
+        while(inboxRows.size()>count)delete inboxRows.takeLast();
+        for(int i=inboxRows.size();i<count;++i){
             auto b=button(inboxPage,{32,160+58*i,960,53},"",[this,i]{viewAlert(offset+i);});
             b->setObjectName("alertRow"+QString::number(i));
             inboxRows.append(b);
         }
-        inboxNote=label(inboxPage,{32,510,661,60},"",16,"#acc9d9");
-        newer=button(inboxPage,{702,516,138,49},"Previous",[this]{offset=qMax(0,offset-6);refreshInbox();});
-        older=button(inboxPage,{854,516,138,49},"Next",[this]{offset+=6;refreshInbox();});
+        offset=offset/count*count;
     }
     void refreshInbox(){
         QJsonArray list;
@@ -401,20 +417,21 @@ class WorldPanel final:public QWidget {
         inboxOrder.clear();
         for(auto v:list)inboxOrder.append(v.toObject()["id"].toInt());
         displayedInbox=list;
-        offset=qMin(offset,qMax(0,(list.size()-1)/6*6));
+        int rows=inboxRows.size();
+        offset=qMin(offset,qMax(0,(list.size()-1)/rows*rows));
         inboxButton->setText(count?QString("Alerts %1").arg(count):"Alerts");
         inboxButton->setStyleSheet(count?"QPushButton{background:#f4c362;color:#07121e;border:none;font:bold 16px 'DejaVu Sans'}":"");
         inboxButton->setGeometry(fullscreen?QRect(36,48,112,45):QRect(759,38,110,55));
         if(fullscreen)inboxButton->raise();
-        put(inboxHead,list.size()>6?QString("Opening alerts    ·    %1–%2 of %3").arg(offset+1).arg(qMin(offset+6,list.size())).arg(list.size()):"Opening alerts");
+        put(inboxHead,list.size()>rows?QString("Opening alerts    ·    %1–%2 of %3").arg(offset+1).arg(qMin(offset+rows,list.size())).arg(list.size()):"Opening alerts");
         emptyInbox->setVisible(list.isEmpty());
         put(emptyInbox,QStringList{"No active openings","No unread alerts","No inactive alerts"}[inboxView]);
         clearHistory->setVisible(inboxView==History);
         clearHistory->setEnabled(history>0);
         ackAll->setVisible(inboxView==Unread);
         ackAll->setEnabled(count>0);
-        newer->setEnabled(offset>0);older->setEnabled(offset+6<list.size());
-        for(int i=0;i<6;i++){
+        newer->setEnabled(offset>0);older->setEnabled(offset+rows<list.size());
+        for(int i=0;i<rows;i++){
             auto b=inboxRows[i];int n=offset+i;
             b->setVisible(n<list.size());
             if(n>=list.size())continue;
@@ -423,8 +440,8 @@ class WorldPanel final:public QWidget {
             auto date=QDateTime::fromSecsSinceEpoch(item["last"].toDouble(),Qt::UTC).toString("dd MMM  HH:mm 'UTC'");
             auto txt=(fresh?QString("NEW    "):QString())+(band.isEmpty()?"":band+" m     ")+item["source"].toString()+
                 "    "+item["region"].toString(item["direction"].toString())+"    ·    "+date+"    ·    "+eventStatus(item)+"    ›";
-            b->setStyleSheet(QString("QPushButton{text-align:left;background:#102639;border:none;border-left:4px solid %1;padding-left:16px;color:%1;font:bold 17px 'DejaVu Sans'}").arg(fresh?"#ffcf70":"#b6cede"));
-            b->setText(b->fontMetrics().elidedText(txt,Qt::ElideRight,910));
+            b->setStyleSheet(QString("QPushButton{text-align:left;background:#102639;border:none;border-left:4px solid %1;padding-left:16px;color:%1}").arg(fresh?"#ffcf70":"#b6cede"));
+            b->setText(b->fontMetrics().elidedText(txt,Qt::ElideRight,b->width()-50));
         }
         QString hint=inboxView==History?"History includes all inactive alerts, including unread ones.":
             inboxView==Active?"Current openings include fading paths and predictions.":
@@ -460,7 +477,8 @@ class WorldPanel final:public QWidget {
         }
     }
     void makeSettings(){
-        label(setup,{32,38,385,53},"WORLDVIEW    /    Setup",23);
+        label(setup,{32,38,191,53},"Setup",23);
+        button(setup,{233,39,198,50},"Propagation",[this]{hfDraft=draft["hf"].toObject();refreshHFSetup();});
         button(setup,{443,39,252,50},"Display options",[this]{refreshDisplay();page(displayPage);});
         displayPage=new QWidget(this);displayPage->setGeometry(rect());
         label(displayPage,{32,38,760,53},"SETUP    /    Idle displays",23);
@@ -507,12 +525,12 @@ class WorldPanel final:public QWidget {
             if(socket.state()!=QLocalSocket::ConnectedState){put(setupNote,"Service offline   ·   Settings not saved");return;}
             send("settings");save->setEnabled(false);
         });
-        QStringList names={"Station grid","Default view","Map band","Main idle display","Distance","Solar data","Regional WSPR","Opening alerts","Country labels","Borders","Grid squares","Distance rings","Remember map"};
-        QStringList keys={"grid","view","band","idle","units","solar","regional","alerts","labels","borders","lines","rings","remember"};
+        QStringList names={"Station grid","Default view","Manual live band","Main idle display","Distance","Solar data","Regional WSPR","Opening alerts","Country labels","Borders","Grid squares","Distance rings","Remember map","Dormant mode"};
+        QStringList keys={"grid","view","band","idle","units","solar","regional","alerts","labels","borders","lines","rings","remember","dormant"};
         for(int i=0;i<keys.size();++i){
-            QString k=keys[i];int x=32+322*(i%3),y=97+80*(i/3);
-            label(setup,{x,y,303,25},names[i],16,"#a8c5d8");
-            auto b=button(setup,{x,y+25,302,47},"",[this,k]{
+            QString k=keys[i];int x=32+(i>=12?224:322)*(i%3),y=97+80*(i/3),width=i>=12?204:302;
+            label(setup,{x,y,width,25},names[i],16,"#a8c5d8");
+            auto b=button(setup,{x,y+25,width,47},"",[this,k]{
                 if(k=="alerts"){editRules(false);return;}
                 if(k=="grid"){input->setText(draft[k].toString());page(keyboard);input->setFocus();return;}
                 if(k=="idle"){
@@ -526,9 +544,9 @@ class WorldPanel final:public QWidget {
             });
             b->setObjectName("setting");options[k]=b;
         }
-        label(setup,{354,417,625,25},"WSPR + WorldView",16,"#a8c5d8");
-        button(setup,{354,442,302,47},"Upgrade from USB",[this]{page(maintenance);maintenance->open(false);});
-        button(setup,{676,442,302,47},"Uninstall",[this]{page(maintenance);maintenance->open(true);});
+        label(setup,{480,417,498,25},"WSPR + WorldView",16,"#a8c5d8");
+        button(setup,{480,442,258,47},"Upgrade from USB",[this]{page(maintenance);maintenance->open(false);});
+        button(setup,{758,442,220,47},"Uninstall",[this]{page(maintenance);maintenance->open(true);});
         setupNote=label(setup,{32,506,960,30},"",16,"#ffcf75");
         label(setup,{32,538,960,29},"Regional WSPR sends nearby grid squares to WSPR Live. Map selections never tune the K4.",15);
         gridNote=label(keyboard,{32,42,960,44},"Station grid   ·   Leave blank to use the WSPR grid",21,"#ffcb52");
@@ -552,10 +570,19 @@ class WorldPanel final:public QWidget {
             if(i.key()=="grid" && s.isEmpty())s="Use WSPR   "+state["stationGrid"].toString();
             if(i.key()=="band" && bands.contains(s))s+=" m";
             if(i.key()=="band" && s=="Follow")s="Follow K4";
+            if(i.key()=="band" && s=="All")s="All bands";
             if(i.key()=="idle")s=displayName("main")+(draft["main"].toString("K4")=="K4"?QString():"   "+QString::number(v.toInt())+" min");
             i.value()->setText(s+"    ›");
         }
-        put(setupNote,"Main   ·   "+displayName("main")+"       /       External   ·   "+displayName("external")+"       /       Change in Display options");
+        QStringList busy;
+        if(draft["solar"].toBool())busy<<"Solar data";
+        if(draft["regional"].toBool())busy<<"Regional WSPR";
+        if(draft["alerts"].toBool())busy<<"Opening alerts";
+        if(draft["main"].toString("K4")!="K4")busy<<"Main display";
+        if(draft["external"].toString("K4")!="K4")busy<<"External display";
+        if(draft["dormant"].toBool())
+            put(setupNote,busy.isEmpty()?"Sleeps when closed. Open WorldView to resume.":"Stays awake for "+busy.join(", ")+".");
+        else put(setupNote,"Main   ·   "+displayName("main")+"       /       External   ·   "+displayName("external")+"       /       Change in Display options");
         page(setup);
     }
 
@@ -687,8 +714,12 @@ class WorldPanel final:public QWidget {
         updateTime();
         bool ws=mode=="WSPR",cond=mode=="Conditions",sol=mode=="Solar",act=mode=="Activity";
         bool running=fixture||socket.state()==QLocalSocket::ConnectedState;
-        actual=selected=="Follow"?state["radio"].toString():selected;
-        if(actual.isEmpty())actual="All";
+        bool planning=cond && !front.view.isEmpty();
+        planMenu->setVisible(cond && !planning && !fullscreen);
+        headline->resize(cond?717:960,25);sub->resize(cond?717:960,24);
+        hfBar->hide();map->hfLegend.clear();map->hfCompare=false;map->hfWarn.clear();
+        actual=planning?manualPrediction:selected=="Follow"?state["radio"].toString():selected;
+        if(actual.isEmpty() || (!planning && actual=="60"))actual="All";
         auto solar=feed("solar"),model=feed("model"),sensors=feed("sensors");
         auto kp=solar["kp"].toArray(),sfi=solar["sfi"].toArray();
         if(now()-model["epoch"].toDouble()>=3600)model={};
@@ -703,18 +734,18 @@ class WorldPanel final:public QWidget {
         metrics["Kp"]->setText("Kp\n"+metric(kp,1,28800));
         auto mhz=model["mufd"].toDouble();
         muf->setText(mhz>0?QString("MUF(3000)\n%1 MHz").arg(mhz,0,'f',1):"MUF map");
-        muf->setChecked(cond);
+        muf->setChecked(cond && !planning);
         for(auto k:tabs)tabButtons[k]->setChecked(mode==k);
         chart->setVisible(sol && solarMode<5 && !fullscreen);
         solarControls->setVisible(sol);controls->setVisible(ws);
         activity->setVisible(act && summaryOpen && !fullscreen);activityMode->setVisible(act);recent->setVisible(act);
-        headline->setVisible(!ws);sub->setVisible(!ws);
+        headline->setVisible(!ws && !planning);sub->setVisible(!ws && !planning);
         map->miles=settings["units"].toString()=="mi";
         map->borders=settings["borders"].toBool();map->maiden=settings["lines"].toBool();
         map->rings=settings["rings"].toBool();map->labels=settings["labels"].toBool();
         map->heat=ws && showHeat->isChecked();map->solarOnly=sol;
         map->timeCursor=ws?cursor:0;map->overlay=QImage();
-        if(map->showingMuf()!=cond)map->setIonosphere(cond);
+        if(map->showingMuf()!=(cond && !planning))map->setIonosphere(cond && !planning);
         auto grid=state["grid"].toString(),call=state["call"].toString();
         auto stationGrid=state["stationGrid"].toString();
         QJsonArray mine,filtered;QVector<QJsonValue> sorted;
@@ -722,7 +753,7 @@ class WorldPanel final:public QWidget {
         auto start=act?qMax(since,now()-86400):cond?now()-86400:cursor?qMax(now()-periods[period],cursor-qMin(1800,periods[period])):finish-periods[period];
         auto available=state["paths"].toArray();
         if(grid.left(4)==stationGrid.left(4) && !call.isEmpty())mine=available;
-        auto all=ws && region?state["public"].toArray():mine;
+        auto all=planning?QJsonArray{}:ws && region?state["public"].toArray():mine;
         QHash<QString,int> here,near;
         QMap<QString,QString> directions;
         for(bool regional:{false,true}){
@@ -759,7 +790,19 @@ class WorldPanel final:public QWidget {
         int best=-1;QString bestBand;
         QSet<QString> seen;
         for(auto it=bandButtons.begin();it!=bandButtons.end();++it){
-            auto b=it.key();auto button=it.value();button->setVisible(!sol);
+            auto b=it.key();auto button=it.value();
+            auto order=planning?hfBands()+QStringList{"6"}:QStringList{"All"}+bands;
+            button->setVisible(!sol && order.contains(b));
+            if(!order.contains(b))continue;
+            button->move(32+order.indexOf(b)*87,455);
+            button->setEnabled(!planning || (b!="6" && front.view!="Best"));
+            if(planning){
+                button->setText(b+"m");
+                auto style=QString("QPushButton{font:bold 16px 'DejaVu Sans';background:%1;color:%2;border:none;border-bottom:3px solid %2;border-radius:0}")
+                    .arg((actual==b && front.view!="Best")?"#245f65":"#0b1b29",b=="6"?"#526778":front.view=="Best"?bandColor(hfBands().indexOf(b)).name():"#cdece8");
+                if(button->styleSheet()!=style)button->setStyleSheet(style);
+                continue;
+            }
             int open=0;for(auto v:maxima)if(v>=(dial(b)+1500)/1e6)++open;
             auto trend=state["trend"].toObject();
             double change=known>=18?trend[b+"coverage"].toDouble():near[b]?trend[b+"spots"].toDouble():0;
@@ -777,7 +820,9 @@ class WorldPanel final:public QWidget {
             if(button->styleSheet()!=style)button->setStyleSheet(style);
         }
         refreshInbox();
-        if(cond){
+        fullInfo->setVisible(planning && fullscreen);
+        if(planning)paintPlan();
+        else if(cond){
             if(actual!="All" && actual!="6")map->coverage((dial(actual)+1500)/1e6);
             auto b=actual=="All"?bestBand:actual;
             QString reference=here[b]?QString("%1 verified here").arg(here[b]):near[b]?QString("%1 regional").arg(near[b]):"No recent reports";
@@ -804,21 +849,26 @@ class WorldPanel final:public QWidget {
                 QString("%1 reports   ·   %2").arg(filtered.size()).arg(state["monitoring"].toBool()?"Live":"History"));
         }else if(sol)solarPage();
         else activityPage(mine);
+        if(!running && planning)put(planNote,"WorldView offline   ·   Cached display");
         if(!running)put(headline,"WorldView offline   ·   Cached display");
         map->update();
     }
 
     void hideEvent(QHideEvent*)override{
         if(fullscreen)toggleFull();
-        playing=false;cursor=0;if(!external && !idleSession)send("close");
+        playing=false;cursor=0;
+        if(!external)send(idleSession?"poll":"close");
         if(!external)idleSession=false;
     }
+#include "monitoralerts.h"
 public:
     void monitorSize(QSize size){
         if(!external)return;
         setFixedSize(size);
         idleAtlas->monitorSize(size);
-        for(auto p:{screen,inboxPage,openingPage,stationPage,clearPage})
+        layoutMonitorPath();
+        layoutMonitorAlerts();
+        for(auto p:{screen,hfMenu,hfRules})
             p->move((width()-p->width())/2,(height()-p->height())/2);
     }
     void monitorMotion(){if(external && !idleAtlas->isHidden())idleAtlas->motion();}
@@ -847,6 +897,8 @@ public:
         }
     }
     void ingest(QJsonObject v){
+        if(v["dormant"].toBool() && !isVisible())clock.stop();
+        if(v.contains("hf")){ingestHF(v["hf"].toObject());return;}
         if(v.contains("opening")){showOpening(v["opening"].toObject());return;}
         if(v.contains("error")){
             if(showPending){endShowSave(v["error"].toString());return;}
@@ -898,6 +950,10 @@ public:
     void present(bool fromIdle=false){
         if(parentWidget())move(parentWidget()->mapToGlobal(QPoint()));
         idleSession=fromIdle;
+        if(!fixture && !clock.isActive()){
+            clock.start(1000);
+            if(socket.state()==QLocalSocket::UnconnectedState)socket.connectToServer("/run/k4-world/world.sock");
+        }
         if(fromIdle){
             page(idleAtlas);idleAtlas->start();show();raise();activateWindow();
             idleAtlas->sync(state,now(),true);send("poll");return;
@@ -922,7 +978,7 @@ public:
         idleAtlas=new IdleAtlas(this,external);
         idleAtlas->leave=[this]{if(external){if(exitIdle)exitIdle();}else hide();};
         idleAtlas->inbox=[this]{inboxButton->click();};
-        makeScreen();makeSettings();makeShowSetup();makeRules();makeInbox();makeOpening();
+        makeScreen();makeSettings();makeShowSetup();makeRules();makeInbox();makeOpening();makeHFSetup();makeHF();
         if(external){page(idleAtlas);idleAtlas->start();}else page(screen);
         controls->hide();solarControls->hide();activity->hide();chart->hide();activityMode->hide();recent->hide();
         if(test)return;
@@ -941,6 +997,7 @@ public:
             if(socket.state()==QLocalSocket::UnconnectedState)socket.connectToServer("/run/k4-world/world.sock");
             else if(socket.state()==QLocalSocket::ConnectedState && socket.bytesToWrite()<1024 && (isVisible() || now()%15==0))send("poll");
             if(!isVisible())return;
+            sendFrame();
             if(displayPage->isVisible())refreshDisplay();
             if(playing && !screen->isHidden()){
                 cursor+=qMax(60,periods[period]/60);

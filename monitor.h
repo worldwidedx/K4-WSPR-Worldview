@@ -242,17 +242,22 @@ class MonitorController final:public QObject {
         if(socket.state()==QLocalSocket::UnconnectedState){
             response.start();socket.connectToServer("/run/k4-world/world.sock");
         }else if(socket.state()==QLocalSocket::ConnectedState && !socket.bytesToWrite())
-            socket.write("{\"op\":\"display\"}\n");
+            socket.write("{\"op\":\"display\",\"watch\":true}\n");
     }
 public:
     explicit MonitorController(QObject *parent):QObject(parent){
         connect(&socket,&QLocalSocket::connected,this,[this]{poll();});
-        connect(&socket,&QLocalSocket::disconnected,this,[this]{mode.clear();release();});
+        connect(&socket,&QLocalSocket::disconnected,this,[this]{
+            mode.clear();release();response.invalidate();
+            if(!tick.isActive() && !QCoreApplication::closingDown())tick.start(1000);
+        });
         connect(&socket,&QLocalSocket::readyRead,this,[this]{
             while(socket.canReadLine()){
                 auto data=QJsonDocument::fromJson(socket.readLine()).object();
                 mode=idle.current(data["external"].toString("K4"),data["delay"].toInt());
-                response.restart();apply();
+                if(data["parked"].toBool()){tick.stop();response.invalidate();}
+                else response.restart();
+                apply();
                 if(grid)grid->receive(data);
             }
         });

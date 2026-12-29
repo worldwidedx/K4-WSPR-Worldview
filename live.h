@@ -134,6 +134,7 @@ public:
 class Live : public QWidget {
     QLocalSocket socket;
     QTimer timer;
+    int session=0;
     QJsonObject cfg, draft, state;
     QJsonArray rows,paths;
     qint64 rev=-1,serial=-1;
@@ -164,7 +165,7 @@ class Live : public QWidget {
     int pendingHz=-1;
     SpotMap *map;
     Graph *graph;
-    QLabel *dial,*utc,*report,*stat,*caption,*summary,*entry,*editStatus,*settings,*net,*legend;
+    QLabel *dial,*utc,*report,*stat,*caption,*summary,*entry,*editStatus,*dormantNote,*settings,*net,*legend;
 
     static constexpr int pageSize=7;
     QLabel *cells[pageSize][9],*signalInfo;
@@ -200,6 +201,10 @@ class Live : public QWidget {
     void send(QString op) {
         if(socket.state()!=QLocalSocket::ConnectedState) return;
         QJsonObject cmd{{"op",op},{"revision",double(rev)}};
+        if(op=="poll" && !isVisible()){
+            cmd["hidden"]=true;
+            cmd["session"]=session;
+        }
         if(op=="save") {cmd["config"]=draft;saving=true;}
         if(op=="calibrate")cmd["band"]=calibrationBand;
         if(!calibration->isHidden())cmd["preview"]=calibrationBand;
@@ -488,9 +493,11 @@ class Live : public QWidget {
         auto toggle=[this](QString k,QString caption,int x,int y,int w) {
             auto box=new QCheckBox(caption,setup);
             box->setGeometry(x,y,w,50);
-            connect(box,&QCheckBox::clicked,this,[this,k](bool on){draft[k]=on;});
+            connect(box,&QCheckBox::clicked,this,[this,k](bool on){draft[k]=on;updateView();});
             checks[k]=box;
         };
+        toggle("dormant","Dormant mode",32,439,282);
+        checks["dormant"]->setObjectName("wsprDormant");
         toggle("hop","Band Hopping",360,439,169);
         button(setup,{530,440,113,48},"Schedule",[this]{page(schedule);});
         toggle("wsprnet","Upload to WSPRnet",683,160,307);
@@ -500,7 +507,8 @@ class Live : public QWidget {
         button(setup,{683,379,307,49},"Upgrade from USB",[this]{page(maintenance);maintenance->open(false);});
         button(setup,{683,440,307,49},"Uninstall",[this]{page(maintenance);maintenance->open(true);});
         divider({30,513,962,1});
-        editStatus=label(setup,{32,520,958,49},"",17,"#a6bdcf");
+        dormantNote=label(setup,{32,517,958,26},"",16,"#ffcc55");
+        editStatus=label(setup,{32,544,958,26},"",17,"#a6bdcf");
 
         button(schedule,{849,40,142,48},"Done",[this]{page(setup);});
         label(schedule,{32,40,760,48},"WSPR   /   BAND HOPPING",23);
@@ -646,6 +654,9 @@ class Live : public QWidget {
         if(!calibration->isHidden())showCalibration(connected,active,status);
         if(editing){
             save->setEnabled(connected && !saving);
+            put(dormantNote,!draft["dormant"].toBool()?"Dormant mode is off. WSPR stays awake when closed.":
+                draft["lookup"].toBool()?"Fetch TX reports keeps WSPR awake. Turn it off to sleep when closed.":
+                "WSPR sleeps when closed. Monitoring, TX and pending uploads keep running.");
             put(editStatus,status);
         }
         bool adjustable=connected && !state["tx_locked"].toBool() && !state["tx"].toBool();
@@ -691,6 +702,8 @@ class Live : public QWidget {
 public:
 
     void ingest(QJsonObject event){
+        if(!isVisible() && event["parked"].toBool() && event["session"].toInt()==session)
+            timer.stop();
         if(state["band"]!=event["band"])graph->clear();
         state=event;
         cfg=state["config"].toObject();
@@ -720,10 +733,12 @@ public:
     // The K4 meters and panadapter are native windows. As in Games, keep
     // every page in one transient window above those native surfaces.
     void present() {
+        ++session;
         if (auto host=parentWidget()) move(host->mapToGlobal(QPoint()));
         show();
         raise();
         activateWindow();
+        if(!fixture && !timer.isActive()){timer.start(500);poll();}
     }
     explicit Live(QWidget *parent,bool test=false):
         QWidget(parent, Qt::Tool | Qt::FramelessWindowHint | Qt::NoDropShadowWindowHint),
@@ -756,6 +771,7 @@ public:
         makeMain();makeSetup();makeMap();makePickers();makeRadioSetup();
         page(main);
         if(test)return;
+        connect(&socket,&QLocalSocket::connected,this,[this]{send("poll");});
         connect(&socket,&QLocalSocket::readyRead,this,[this]{
             while(socket.canReadLine()) ingest(QJsonDocument::fromJson(socket.readLine()).object());
         });

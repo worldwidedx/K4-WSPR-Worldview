@@ -60,7 +60,7 @@ with tempfile.TemporaryDirectory() as folder:
                     FONTCONFIG_FILE=str(sdk/'lcd-fonts.conf'),EGL_PLATFORM='surfaceless',
                     LIBGL_ALWAYS_SOFTWARE='1',LIBGL_DRIVERS_PATH=str(rt/'usr/lib/dri')))
             try:
-                assert await asyncio.wait_for(process.wait(),150)==0
+                assert await asyncio.wait_for(process.wait(),300)==0
             finally:
                 if process.returncode is None:
                     process.kill()

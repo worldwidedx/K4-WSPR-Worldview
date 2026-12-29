@@ -22,7 +22,7 @@
     }
     void ruleLabels(){
         int n=chosen(areaChecks).size();
-        pickAreas->setText(n==areaChecks.size()?"All WSPR regions    ›":QString("%1 of %2 WSPR regions    ›").arg(n).arg(areaChecks.size()));
+        pickAreas->setText(n==areaChecks.size()?"All regions    ›":QString("%1 of %2 regions    ›").arg(n).arg(areaChecks.size()));
         pairsButton->setText(QString("%1 station pairs    ›").arg(pairCount));
         repeatButton->setText(repeatHours?QString("%1 h of silence    ›").arg(repeatHours):"No extra delay    ›");
         QString note=fromInbox?"Applies to new alerts. Saved history stays available.":"Tap Done, then Save in WorldView Setup.";
@@ -47,6 +47,9 @@
             areaChecks.append(b);
         }
         pairCount=draft["alertPairs"].toInt(3);repeatHours=draft["alertRepeat"].toInt(2);
+        auto hp=draft["hf"].toObject();
+        for(auto it=hfChecks.begin();it!=hfChecks.end();++it)it.value()->setChecked(hp["types"].toArray().contains(it.key()));
+        relLimit=hp["threshold"].toInt(75);leadHours=hp["lead"].toInt(1);hfRuleLabels();
         ruleSave->setText(direct?"Save":"Done");
         ruleSave->setEnabled(true);
         ruleLabels();page(alertPage);
@@ -54,14 +57,22 @@
     void commitRules(){
         auto selectedBands=chosen(bandChecks),areas=chosen(areaChecks);
         bool wspr=ruleChecks["alertRx"]->isChecked() || ruleChecks["alertTx"]->isChecked() || ruleChecks["alertRegional"]->isChecked();
+        QJsonArray chosenHF;
+        for(auto it=hfChecks.begin();it!=hfChecks.end();++it)if(it.value()->isChecked())chosenHF.append(it.key());
+        bool hf=!chosenHF.isEmpty();
         bool f2=ruleChecks["alertF2"]->isChecked();
         if(ruleChecks["alerts"]->isChecked()){
-            if(!wspr && !f2 && !ruleChecks["alertXray"]->isChecked()){put(ruleNote,"Choose an alert type or turn alerts off.");return;}
+            if(hf && (areas.isEmpty() || selectedBands.isEmpty() || (selectedBands.size()==1 && selectedBands.contains("6")))){
+                put(ruleNote,"Select at least one HF band and a region for P.533 alerts.");return;
+            }
+            if(!wspr && !hf && !f2 && !ruleChecks["alertXray"]->isChecked()){put(ruleNote,"Choose an alert type or turn alerts off.");return;}
             if(wspr && areas.isEmpty()){put(ruleNote,"Choose at least one WSPR region.");return;}
             if((wspr || f2) && selectedBands.isEmpty()){put(ruleNote,"Choose at least one band.");return;}
             if(f2 && selectedBands.size()==1 && selectedBands.contains("6")){put(ruleNote,"F2 predictions need at least one HF band.");return;}
         }
         for(auto it=ruleChecks.begin();it!=ruleChecks.end();++it)draft[it.key()]=it.value()->isChecked();
+        auto hp=draft["hf"].toObject();
+        if(!hp.isEmpty()){hp["types"]=chosenHF;hp["threshold"]=relLimit;hp["lead"]=leadHours;draft["hf"]=hp;}
         draft["alertBands"]=selectedBands;draft["alertRegions"]=areas;
         draft["alertPairs"]=pairCount;draft["alertRepeat"]=repeatHours;
         if(!fromInbox){showSettings();return;}
@@ -76,7 +87,8 @@
             b->setObjectName(key);
             connect(b,&QCheckBox::clicked,this,[this]{ruleLabels();});
         };
-        add("alerts","Enable alerts",{312,39,273,50});
+        add("alerts","Enable alerts",{270,39,199,50});
+        button(alertPage,{471,39,222,50},"P.533 alerts   ›",[this]{page(hfRules);});
         button(alertPage,{707,39,133,50},"Cancel",[this]{if(fromInbox)page(inboxPage);else showSettings();});
         ruleSave=button(alertPage,{850,39,142,50},"Done",[this]{commitRules();});
         label(alertPage,{32,104,450,30},"WSPR REPORTS",15,"#ffce5e");
@@ -88,12 +100,12 @@
         add("alertXray","Solar X-rays (M1 or higher)",{526,190,460,50});
         pickAreas=button(alertPage,{526,244,466,49},"",[this]{page(areasPage);});
         pickAreas->setObjectName("pickAreas");
-        label(alertPage,{32,306,960,30},"BANDS   ·   WSPR and F2 only",15,"#ffce5e");
+        label(alertPage,{32,306,960,30},"BANDS   ·   WSPR, F2 and P.533",15,"#ffce5e");
         for(int i=0;i<bands.size();++i){
             auto b=ruleCheck(alertPage,{32+i*96,338,94,52},bands[i]+" m");
             b->setProperty("choice",bands[i]);bandChecks.append(b);
         }
-        label(alertPage,{32,400,460,32},"Regional minimum in 30 min",16,"#b0c8da");
+        label(alertPage,{32,400,460,32},"Minimum station pairs",16,"#b0c8da");
         label(alertPage,{526,400,465,32},"Repeat a regional alert after",16,"#b0c8da");
         pairsButton=button(alertPage,{32,438,460,51},"",[this]{
             QList<int> values={2,3,5,10};pairCount=values[(values.indexOf(pairCount)+1)%values.size()];ruleLabels();
@@ -103,7 +115,7 @@
         });
         pairsButton->setObjectName("setting");repeatButton->setObjectName("setting");
         ruleNote=label(alertPage,{32,510,960,48},"",16,"#ffcf75");
-        label(areasPage,{32,38,395,52},"WSPR regions",23);
+        label(areasPage,{32,38,395,52},"Alert regions",23);
         button(areasPage,{456,39,165,50},"Select all",[this]{for(auto b:areaChecks)b->setChecked(true);});
         button(areasPage,{632,39,166,50},"Clear all",[this]{for(auto b:areaChecks)b->setChecked(false);});
         button(areasPage,{810,39,182,50},"Done",[this]{ruleLabels();page(alertPage);});

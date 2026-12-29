@@ -4,6 +4,38 @@ Two native Elecraft K4 applications, usable without a PC. WSPR runs the station�
 
 Requirements recovered from the [original K4 discussion](codex://threads/01a28caa-f72a-70a3-bed9-cb26bc0fdf90) and updated here. Development starts with standalone WSPR.
 
+## WorldView HF planning
+
+Hold **Fn → WSPR** to open WorldView. Select **Conditions → Prediction maps**. Choose a map, then a band. Select **Choose map** to change layers or **Conditions** to return to live MUF. Tap a station or empty location and choose **Predict** for the route and hourly comparison. The station grid in Setup determines the origin. No contacts, log file or external monitor are required.
+
+| Map | What you can read |
+| --- | --- |
+| Reliability | Percentage of the month at the selected UTC hour when median circuit performance is expected to meet the mode's SNR requirement. Transparent below 10%. Grey represents unavailable samples. |
+| Signal strength | SNR margin by default. Zero dB is the mode threshold. Select SNR or received power in dBm in Propagation setup. |
+| Best band | Colors represent meters. The best band meets the SNR threshold and has the highest reliability, with margin breaking ties. Unshaded areas have no qualifying band. |
+| 24 h forecast | Step an hour in either direction, return to Now, or Play the next 24 hourly slots. The terminator and local time follow the selected slot. |
+| Predicted vs observed | The reliability map with recent WSPR paths. Teal shows local reception, gold shows reports of your beacons, white shows regional reports. Rings mark endpoints below 25% predicted reliability. A quiet region may lack reporting stations. |
+
+**Destination details** show a short or long path, azimuths, distances, three leading bands, basic and operational MUF, SNR, received power, margin and an estimated lowest usable frequency. LUF here is the first 0.1 MHz sample from 1.6 to 30 MHz to reach the SNR threshold. A dash means no usable sample. The chart shows 24 hours of reliability percentages for each band. Tap or click **UTC** in its upper left corner to switch the column headings and peak window to **Local**. Select **Local** to switch back. The times follow your station grid and the daylight-saving offset for each hour. With an unknown station zone, the chart stays in UTC. Changing the clock leaves the forecast, band and highlighted hour in place. The path page automatically uses the connected HDMI display’s size when opened there and the compact layout when opened on the radio. Tap the band button to cycle the selected row. The peak window starts at the highest hourly reliability and extends while the following hours remain within five percentage points. The WSPR count covers the last 30 minutes within 300 km of the destination, independent of the chosen forecast hour.
+
+**Setup → Propagation** controls prediction assumptions. Tap a field, choose a value, then **Done → Save**. Defaults are 100 W, SSB, short path, residential receiver noise and automatic solar activity. Follow K4 reads configured power. Model settings never change radio power, mode, tuning or transmit scheduling. Both antennas are resonant horizontal half-wave dipoles aimed broadside along the selected path. TX height defaults to 35 ft and RX stays at 35 ft. The idealized elevation pattern combines free-space broadside gain with horizontal reflection from average ground (relative permittivity 13, conductivity 5 mS/m). No feedline loss, terrain or actual station orientation is modeled. Both paths uses the more reliable route at each sample. Use the path button in details to examine either direction separately.
+
+**Rotating maps** are under **Setup → Display options**. In the Main K4 display or External monitor section, select **WorldView → Maps & rotation**. Live and prediction maps share one sequence. Each has its own [band selection](#choosing-a-map-band). For predictions, tap **Prediction maps → Prediction band → Rotate bands**, check the bands you want and tap **Done**. The main panel offers **Save and show** for immediate use. Otherwise tap **Done** back to Setup, then **Save**. On a prediction map, tap or left-click a location, then choose **Predict** to see its chart. Use **Next** to advance the rotation. See [Map controls](#map-controls) for touch and mouse instructions.
+
+**Alerts → Alert Setup → P.533 alerts** offers four optional rules, all off by default. Enable alerts, choose HF bands, regions, reliability, notice time and any WSPR sources needed. Save in Alert Setup. Predicted and best-window alerts use one reference grid per land region, listed in propagation.py. Confirmed and unexpected activity use distinct selected WSPR pairs in the last 15 minutes for that region, not necessarily the reference grid. Unexpected means below 25% modeled reliability. The detail map draws the sample route in gold. The same regional band event is updated while active. The existing silence interval also suppresses rapid repeats. In Adaptive mode the separate Events page offers unexpected WSPR, rising average regional reliability (15 percentage points) and a change in the leading regional band (at least 50% mean reliability). These use the same band and region filters.
+
+### Model inputs and limitations
+
+WorldView runs the [ITU-R Study Group 3 reference implementation](https://github.com/ITU-R-Study-Group-3/ITU-R-HF/tree/82017594a1c6cacfaa7e86954c4ae7b3a5825a3d) for P.533 with P.372 noise locally. The signed installer includes checksums for the monthly ITU files. At service startup and each UTC month change, WorldView keeps only the current and following month in `/var/local/k4-world/hf` (about 22 MiB). It deletes expired ITU tables and downloads only missing or damaged files from the pinned ITU repository. A failed download leaves usable months intact. WorldView checks local file metadata every 12 hours. If a needed file is missing or damaged it tries to fetch just that file. It checks again after 3 hours if the current month is unavailable, or 12 hours if only the following month is missing. It waits to start a transfer during WSPR transmission, calibration and decode windows. Downloads run one file at a time and stop at the first failure. A complete cache produces no scheduled ITU network requests. A forecast crossing into an unavailable month has blank hours for that month. An offline K4 can calculate predictions for any saved month that also has an R12 input.
+
+With Solar data on, WorldView checks the [NOAA monthly solar-cycle prediction](https://services.swpc.noaa.gov/json/solar-cycle/predicted-solar-cycle.json) daily. It converts the modern smoothed SSN to original R12 by multiplying by 0.6 per [ITU-R P.371-9](https://www.itu.int/rec/R-REC-P.371/en), rounded into 1–311. Automatic mode uses a saved forecast for the requested year and month. The map labels the input **Cached R12** after 48 hours since download or when Solar data is off. You can also set R12 manually. A manual R12 still requires the ITU files for the chosen month. The optional live overlay shows current absorption, aurora and local F2 coverage when available. These observations leave the statistical percentages unchanged. Future hours use statistical predictions only.
+
+Planning frequencies in MHz are 1.84, 3.57, 5.36, 7.10, 10.12, 14.10, 18.10, 21.10, 24.93 and 28.20. They are representative samples, not suggested operating frequencies. The SNR-only assumptions are SSB +10 dB in 2400 Hz, CW +3 dB in 500 Hz, FT8 −21 dB and WSPR −30 dB in 2500 Hz. The last two are approximations using the [WSJT-X reference bandwidth](https://wsjt.sourceforge.io/wsjtx-main_en.html). They do not simulate decoders or multipath tolerance. Predictions describe typical monthly conditions, not the chance of completing a QSO now.
+
+A single low-priority worker shares cached results between displays. A 10° preview refines through 6° to 2° while selected. On HDMI all five prediction layers use the actual display size and interpolate directly from the model grid. A tapped point uses its own coordinates. Background work pauses for WSPR transmission, calibration and around decode boundaries. Fast rotation can show previews. Missing model inputs are reported separately.
+
+**Upgrading from v0.1.x or v0.2.0** requires the local upgrade installer with the previous manifest and backup directory. The USB updater checks for matching file inventories. The v0.2.1 inventory excludes monthly ITU tables. Keep the previous package and backup off the K4 after verifying the upgrade.
+
 ## Development build
 
 **This build contains real transmitter control.** Checks include synthetic audio, an in-memory K4, offscreen K4 Qt under QEMU and live K4 operation. A 5 W operator transmission showed PC050L during transmit. Actual RF power still needs an external meter. WSPRnet confirmed uploads and a PSK Reporter record was independently observed. Physical bezel clearance, extended hopping and hardware fault recovery still require operator checks. No operator credentials or sample reports are packaged.
@@ -24,7 +56,7 @@ Open **Fn** and hold **WSPR** for 0.6 seconds to open the yellow **WorldView** a
 
 - **Conditions** shows the modeled MUF(3000) at your grid from [KC2G](https://prop.kc2g.com/about/) contours. The colored values are individual ionosonde readings in MHz. Tap a value for the observation time and site. A band selection shows teal predicted paths, amber marginal areas, a directional first-return contour and dashed 3,000 km reference ring, and a gold circle at the farthest personal WSPR report in the last day. The colored band strip rates F2 potential. The nearest F2 return is the shortest estimated first return across bearings, rounded to 50 km. Each rated bearing needs all 13 distance samples. Below 18 complete bearings out of 24 the rating is gray and prediction alerts are suppressed. Green and predicted alerts require at least 12 favorable bearings. Yellow means 1–11, orange means none and 6 m stays gray. Arrows compare the same bearings across successive samples when at least 18 overlap, or show regional activity when model coverage is insufficient. Quiet bands alone do not establish closure.
 - **WSPR** filters personal reports by direction, band and window. Heatmap shows report density. Replay advances the clock, grayline and recent paths through the chosen window. Pause and Live stop playback. Enable Regional WSPR to switch sources. It submits 25 neighboring four-character grid cells to [WSPR Live](https://wspr.live/) every five minutes. Regional RX means a receiver in the area heard a remote transmitter. Regional TX means a transmitter in the area was heard elsewhere. Regional reports are sampled by pair, band and quarter hour and may be incomplete. Public endpoints are purple. Bearings on the detail panel are relative to your QTH. My station uses your WSPR call and matching grid and requires no external logbook.
-- **Solar** shows [NOAA SWPC](https://services.swpc.noaa.gov/) F10.7 flux, daily planetary Ap from all eight three-hour ap readings of a completed UTC day, Kp, forecast Kp in dated three-hour UTC blocks, six hours of GOES X-rays, the OVATION auroral oval and D-RAP absorption. Times are UTC. Old overlays expire. Stored plots remain available with timestamps. The solar toggle controls all external weather and ionosphere feeds.
+- **Solar** shows [NOAA SWPC](https://services.swpc.noaa.gov/) F10.7 flux, daily planetary Ap from all eight three-hour ap readings of a completed UTC day, Kp, forecast Kp in dated three-hour UTC blocks, six hours of GOES X-rays, the OVATION auroral oval and D-RAP absorption. Times are UTC. Aurora expires after 90 minutes and absorption after 30 minutes. WorldView checks these layers and X-rays about every five minutes, and solar flux and Kp every 15 minutes. A successful check replaces the saved snapshot for that feed. On failure, stored plots remain available with timestamps. The separate history table keeps seven days of Kp. The solar toggle controls all external weather and ionosphere feeds.
 - **Activity** summarizes up to 24 hours since the last exit. Tap a farthest report to locate it. Last 30 min browses recent personal receptions.
 - **Alerts** opens on **Unread** when new alerts are waiting, otherwise on **Active**. Active includes current openings, fading paths, predictions and solar alerts. **Unread** includes all unreviewed alerts, even after an opening ends. Opening an alert or tapping **Mark all read** removes it from Unread and keeps it in Active or History. Alerts arriving after the tap stay unread.
 - **History** lists inactive alerts. **Clear History** shows how many entries will be removed across all pages, including how many are unread. **Cancel** keeps them. **Delete inactive alerts** permanently removes those alerts and their saved details. Active alerts, WSPR reports and settings stay on the K4. If the history changes during confirmation, review the updated list before retrying.
@@ -35,6 +67,17 @@ Open **Fn** and hold **WSPR** for 0.6 seconds to open the yellow **WorldView** a
 - **Active** means evidence within 30 minutes. **Fading** means no evidence in the last 15 minutes or at least a 50% drop compared to the preceding 15 minutes. **Historical** means the trigger is no longer current. **Predicted** is a modeled F2 opening, not a reception report. Solar alerts show saved GOES readings and D-RAP when available. The original and latest observation windows are retained along with up to 1,500 intervening station pairs. Read historical entries expire seven days after the last observation. Older versions did not store evidence. First retained indicates the earliest available evidence for a recovered opening.
 
 WorldView runs a separate low priority service. It reads WSPR via poll only, retaining the last observation snapshot. Storage under /var/local/k4-world includes settings, current feeds, up to 30,000 regional reports for 24 hours, and seven days of band and propagation summaries. The map samples up to 2,500 regional records across available intervals. At first start, a configured station's existing solar and idle preferences migrate to WorldView. Both are then controlled in WorldView Setup.
+
+When Regional WSPR is enabled, WorldView continues checking for openings even with both displays set to K4. It skips identical reports from the previous download and reuses the map sample for unchanged 15-minute intervals. After a restart, cached reports are available immediately and the next regional check is due five minutes after the last successful check. You can turn off Regional WSPR in WorldView Setup to stop those downloads and regional alerts.
+
+### Dormant mode
+
+Each app has its own **Dormant mode** control in **Setup**. Both default to On. The note at the bottom of Setup explains what will keep that app awake. Tap **Save**, then return to the radio. Reopen the app from Fn to wake it. Your saved settings, reports and alert history are retained.
+
+* **WSPR** sleeps when closed with **Fetch TX reports** off and the radio session stopped. Closing the panel during monitoring, transmission, tuning or calibration leaves that operation running. WSPRnet and PSK Reporter uploads can finish. The station safety watchdog remains active.
+* **WorldView** sleeps when closed with **Solar data**, **Regional WSPR** and **Opening alerts** off and both displays set to **K4 default** in **Display options**. A scheduled WSPR grid or WorldView map keeps the display service awake. While asleep, WorldView pauses station polling, alert checks, Follow K4 queries, prediction work and ITU file maintenance. Work already in progress can finish.
+
+Turn **Dormant mode** off in either app to keep that service awake even when all its background features are off. Changing this option leaves your feed, alert and display selections intact.
 
 The directional estimate samples KC2G MUF and foF2 contours at path midpoints on 24 bearings in 250 km increments. A spherical uniform virtual layer is fitted at each midpoint using the [secant law](https://www.waves.utoronto.ca/prof/svhum/ece422/notes/20c-ionosphere.pdf). The nearest contour must be within 15 degrees. Sparse contours, absorption, antenna pattern, sporadic E and multiple hops limit accuracy. This estimate cannot establish actual reception. No grid is sent for the ionospheric calculation. Map selection never retunes the radio.
 
@@ -59,7 +102,7 @@ WSPR and WorldView share one installation. Open **Setup** in either app. Save an
 
 For the one-time move from two Fn buttons to one, or for builds without those controls, stop WSPR in receive and run `python3 install.py upgrade --previous /path/to/previous/manifest.json --backup /path/to/new-backup`. All previous files must match. Restart the radio normally to load both services and plug-ins. Keep the backup and previous package.
 
-Release builds use WSL. Set the new version in `wspr_update.py`, run `python3 build.py`, then `python3 package.py --sign`. The signing key stays outside the project. The unsigned development ZIP cannot be used for a front USB upgrade.
+Release builds use WSL. Set the new version in `wspr_update.py`, run `python3 build_hf.py` to fetch and compile the pinned ITU sources, then `python3 build.py`, followed by `python3 package.py --sign`. The signing key stays outside the project. The unsigned development ZIP cannot be used for a front USB upgrade.
 
 ### Developer build
 
@@ -191,15 +234,66 @@ On HDMI, move the mouse over the map to bring back the navigation buttons. They 
 3. In **Main K4 display** (upper half) or **External monitor** (lower half), select **WorldView**. This reveals a row below **Idle minutes**.
 4. Tap **Maps & rotation** to the right of **Full map**. The button also shows the current mode.
 5. Choose **Fixed** to keep one map on screen, **Rotate** to cycle through maps in the order you select them, or **Adaptive** to let events briefly interrupt that cycle. The numbers on the selected maps show their order.
-6. Choose the maps and band. For rotation, set **Interval** (15 seconds to 10 minutes). **Idle minutes** controls when WorldView starts. **Interval** controls how long each map stays on screen.
+6. Tap the maps you want. Use **Prediction maps** or **Live maps** at the lower left to switch pages. Set **Live band** and **Prediction band** separately. For rotation, set **Interval** (15 seconds to 10 minutes). **Idle minutes** controls when WorldView starts. **Interval** controls how long each map stays on screen.
 7. In **Adaptive**, tap **Events ›** to choose which conditions can interrupt the cycle, then tap **Done** to return to the maps page.
 8. To start the built-in map immediately, tap **Save and show**. Otherwise tap **Done** on the maps page, **Done** on Idle displays, then **Save** in WorldView Setup.
 
 **Save** closes Setup automatically. With an idle app selected on either display, the front panel returns to the radio so the idle timer can start. If Setup stays open, check the yellow message near the bottom. Correct the problem and tap **Save** again. **Cancel** returns to WorldView and discards unsaved changes.
 
-Choose WSPR RX, TX or both, MUF, propagation paths, openings, aurora, absorption or greyline. **Overlay WSPR** adds white observed paths on compatible maps. Colored propagation overlays appear one at a time. **Skip missing data** bypasses unavailable maps when another selection is usable. With no usable selection the map explains what is missing. Choose a specific band, follow VFO A, show all bands or rotate through HF bands after each pass through the maps. These choices never tune the radio.
+Choose WSPR RX, TX or both, MUF, propagation paths, openings, aurora, absorption or greyline. **Overlay WSPR** adds white observed paths on compatible maps. Colored propagation overlays appear one at a time. **Skip missing data** bypasses unavailable maps when another selection is usable. With no usable selection the map explains what is missing.
 
-Use **Next**, tap blank map space or swipe horizontally at world zoom to step through the rotation. Hold the map for 600 ms to pause or resume. At higher zoom drag to pan. Tap a callsign, sensor or prediction endpoint to inspect it. The rotation waits while details are open.
+### Map controls
+
+These controls apply to WorldView on the main idle display and external monitor. Move the mouse over the HDMI map to reveal the buttons. During rotation, **Next** advances and **Pause** changes to **Resume**. Closing a station or location panel lets the rotation continue.
+
+| What you want to do | K4 touchscreen | Mouse on the external display |
+| --- | --- | --- |
+| Advance on a live map | Tap empty map space or **Next**. | Left-click empty map space or **Next**. |
+| Inspect a location on a prediction map | Tap a callsign or empty spot, then tap **Predict**. | Left-click a callsign or empty spot, then click **Predict**. |
+| Advance on a prediction map | Tap **Next**. | Click **Next**. |
+| Inspect a station or sensor | Tap its marker or label. | Left-click its marker or label. |
+| Pause or resume rotation | Hold one finger still on the map for 0.6 seconds, then lift it. | Hold the left button for 0.6 seconds without moving the mouse, then release it. |
+| Change maps when fully zoomed out | Swipe left for the next map or right for the previous map. | Hold the left button and drag left for the next map or right for the previous map. |
+| Pan when zoomed in | Drag the map with one finger. | Turn the wheel to zoom at the pointer. Hold the left button and drag to pan. |
+
+### Forecast timing
+
+The **24 h forecast** uses the same **Interval** as the other maps. For example, with a 15-second interval and two maps, WorldView shows one forecast for 15 seconds, then WSPR for 15 seconds. **This hour** is the current hourly prediction. **+1 h** is the next hour. The legend gives the date and time.
+
+With **Rotate bands**, WorldView shows the same forecast hour once on each checked prediction band before moving to the next hour. If you choose 40 and 20 m, successive forecast visits show 40 m this hour, 20 m this hour, 40 m at +1 h, then 20 m at +1 h. After +23 h the sequence starts over.
+
+To review the hours consecutively, choose **Fixed → 24 h forecast**, select a **Single band** and set the interval. **Next** advances one hour. When fully zoomed out, swipe or drag left to move ahead an hour or right to go back. **Pause** holds the current frame. **Conditions → Prediction maps → 24 h forecast** also offers manual hour controls and **Play**.
+
+### Choosing a map band
+
+Set bands in **Maps & rotation** for the display you want to change. The K4 and HDMI monitor each remember separate lists for live maps and predictions. These settings never tune the K4, change WSPR’s hopping schedule or change the bands under **Alert Setup**.
+
+| Control | What it changes |
+| --- | --- |
+| **Live maps → Live band** | **All bands** combines WSPR reports. Live propagation paths use the highest supported HF band on each route. The 6 m option supports observations only. |
+| **Prediction maps → Prediction band** | **Reliability**, **Signal strength**, **24 h forecast** and **Predicted vs observed** show one band at a time. Predicted vs observed uses the last 30 minutes of WSPR reports on that band. The 60 m option has predictions only. |
+| **Follow K4** on either page | Uses the band on VFO A. Tap a band in meters to hold the display on that band instead. |
+
+**To rotate only the bands you use**, select **Rotate bands** on the relevant band page. Tap **Clear**, then check at least two bands, or start with **Select all** and uncheck unwanted bands such as 160 m. Tap **Done**. For just one band, tap **Single band** and choose its value in meters. To finish, tap **Done** on the maps page, **Done** on Idle displays, then **Save**.
+
+**Rotate** at the top of the maps page changes maps. **Rotate bands** changes frequency. You can keep one map with **Fixed** and still rotate its bands.
+
+Each display makes one list in increasing frequency order, starting with the lowest frequency you selected. WorldView finishes all applicable maps on a band in the order you chose before moving up. At the highest band, it starts over. The live and prediction checklists determine which maps belong on each band. **Skip missing data** can skip a map or an entire band with no usable data.
+
+For example, choose WSPR and Reliability. Check 80, 40 and 6 m for live maps and 80, 60 and 40 m for predictions.
+
+| Band | What appears, in order |
+| --- | --- |
+| 80 m | WSPR, then Reliability |
+| 60 m | Reliability only |
+| 40 m | WSPR, then Reliability |
+| 6 m | WSPR only, then the cycle returns to 80 m |
+
+In rotation, 60 m has no WSPR comparison, and 6 m has only WSPR observations and openings. **Best band** compares multiple bands, so it appears once per complete cycle. If **Live band** is set to **All bands**, the live maps continue to show all reports alongside each rotating prediction band.
+
+**Best band** and the 24-hour path chart normally compare all ten modeled HF bands. Under **Prediction band → Rotate bands**, check the option below the band list to limit both to your checked bands on this display. This also limits the chart’s **Top bands** and the band button that steps through its rows. The interactive **Conditions** page keeps its own manual band controls.
+
+When upgrading, a previous **All bands** selection stays on live maps. The prediction selector now explicitly shows **20 m** for that setting. An existing rotation keeps its previous nine bands until you edit the list.
 
 ### How Adaptive works
 

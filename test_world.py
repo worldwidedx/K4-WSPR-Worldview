@@ -1,10 +1,11 @@
+import asyncio
 import json
 import tempfile
 import time
 import unittest
 from datetime import datetime,timezone
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock,patch
 import worldservice as w
 import worldfeeds as f
 import hdmi
@@ -86,6 +87,41 @@ HDMI-1 connected 1280x720+0+0 (normal)
         for v in (dict(maps=[]),dict(maps=['Paths','Paths']),dict(mode='Fixed'),
                   dict(maps=['Chart']),dict(seconds=0),dict(triggers=['spam']),dict(overlay=1)):
             with self.assertRaises(ValueError):c.save(dict(c.cfg,externalShow=dict(show,**v)))
+    def test_independent_worldview_bands(self):
+        def legacy(band):
+            return dict(mode='Rotate',maps=['WSPR','Signal'],seconds=15,band=band,skip=False,overlay=True,triggers=[])
+        for live,prediction in (('All','20'),('6','20'),('40','40'),('Follow','Follow'),('Rotate','Rotate')):
+            with self.c.db:self.c.write('settings',dict(w.DEFAULT,mainShow=legacy(live),externalShow=legacy('All')))
+            c=w.Cache(self.path)
+            self.addCleanup(c.db.close)
+            self.assertEqual((c.cfg['mainShow']['band'],c.cfg['mainShow']['hfBand']),(live,prediction))
+            self.assertEqual(c.cfg['externalShow']['hfBand'],'20')
+            self.assertEqual(c.cfg['mainShow']['liveBands'],list(w.LIVE_ROTATION))
+            if live=='Rotate':self.assertEqual(c.cfg['mainShow']['hfBands'],list(w.LIVE_ROTATION))
+        show=dict(c.cfg['externalShow'],hfBand='Rotate',hfBands=['40','15','10'],limitHF=True,
+                  band='Rotate',liveBands=['20','6'])
+        other=dict(c.cfg['mainShow'],hfBand='60',band='40',hfBands=['160','60'])
+        c.save(dict(c.cfg,externalShow=show,mainShow=other))
+        c.save(dict(c.cfg,externalShow=legacy('Rotate')))
+        reloaded=w.Cache(self.path)
+        self.addCleanup(reloaded.db.close)
+        self.assertEqual(reloaded.cfg['externalShow'],show)
+        self.assertEqual(reloaded.cfg['mainShow'],other)
+        self.assertEqual(reloaded.cfg['alertBands'],w.DEFAULT['alertBands'])
+        for bad in [dict(hfBand='All'),dict(hfBand='6'),dict(limitHF=1),dict(hfBands=['20','6']),
+                    dict(liveBands=['60','20']),dict(hfBands=['20','20']),dict(hfBands=['40']),
+                    dict(liveBands=[]),dict(hfBands=['10','80']),dict(liveBands=['20',None])]:
+            with self.assertRaises(ValueError):c.save(dict(c.cfg,externalShow=dict(show,**bad)))
+        self.assertEqual(c.cfg['externalShow'],show)
+
+    def test_follow_hf_read_only(self):
+        for hz,band in [(5357000,'60'),(7150000,'40'),(50092000,'6'),(15500000,'')]:
+            with patch.object(w.socket,'create_connection') as conn:
+                radio=conn.return_value.__enter__.return_value
+                radio.recv.return_value=('FA%011d;'%hz).encode()
+                self.assertEqual(w.cat_band(),band)
+                radio.sendall.assert_called_once_with(b'FA;')
+
     def test_station_clock(self):
         def clock(grid,stamp):
             return w.station_clock(grid,int(datetime.fromisoformat(stamp).replace(tzinfo=timezone.utc).timestamp()))
@@ -208,6 +244,126 @@ HDMI-1 connected 1280x720+0+0 (normal)
         self.assertFalse(c.public)
         self.assertNotIn('regional',c.feeds)
 
+    def test_regional_sample_matches_full_scan(self):
+        c=self.c
+        c.save(dict(w.DEFAULT,grid='FN31',regional=True))
+        now=int(time.time())//900*900
+        def check(cache):
+            # Reference order used by both the map and the opening detector.
+            groups={}
+            for t,b,row in cache.db.execute('SELECT epoch,band,row FROM spots ORDER BY epoch DESC'):
+                r=json.loads(row)
+                groups.setdefault(t//900,{}).setdefault((b,r['tx_sign'],r['rx_sign']),r)
+            buckets=[list(group.values()) for group in groups.values()]
+            expected=[group[i] for i in range(max(map(len,buckets),default=0))
+                      for group in buckets if i<len(group)][:2500]
+            self.assertEqual(cache.public,expected)
+            self.assertEqual(sum(len(v[0]) for v in cache.regional.prefixes.values()),len(expected))
+        def report(i):
+            return dict(tx_sign='K%d'%(i%2000),rx_sign='W1ABC',epoch=now-900*(i//3000),
+                        freq=14097100 if i%3 else 7040100,snr=i)
+        with patch('time.time',return_value=now):
+            # Many rows have identical timestamps. Some pairs recur on a different band.
+            for offset in range(0,30000,1500):
+                c.record('regional',dict(epoch=now,spots=[report(i) for i in range(offset,offset+1500)]))
+            check(c)
+            with patch.object(c.regional,'rebuild',wraps=c.regional.rebuild) as rebuild:
+                c.record('regional',dict(epoch=now,spots=[report(1),report(4000)]))
+                c.record('xray',dict(epoch=now,points=[]))
+                rebuild.assert_not_called()
+            # Late report and newer report with the same pair, plus a partial
+            # eviction from the oldest tied timestamp at the 30,000 row limit.
+            c.record('regional',dict(epoch=now,spots=[dict(report(i),snr=-9) for i in (0,4010)]))
+            self.assertEqual(c.db.execute('SELECT count(*) FROM spots').fetchone()[0],30000)
+            check(c)
+            restored=w.Cache(self.path)
+            self.addCleanup(restored.db.close)
+            check(restored)
+        # Losing entire intervals requires reading beyond retained prefixes.
+        with patch('time.time',return_value=now+86400-1800):
+            c.record('xray',dict(epoch=now,points=[]))
+            check(c)
+            c.save(dict(c.cfg,regional=False))
+            self.assertFalse(c.public)
+            self.assertFalse(c.regional.prefixes)
+            c.save(dict(c.cfg,regional=True))
+            check(c)
+        with patch('time.time',return_value=now+86401):
+            c.record('xray',dict(epoch=now,points=[]))
+            self.assertEqual(c.public,[])
+            self.assertFalse(c.regional.prefixes)
+
+    def test_regional_partial_expiry(self):
+        c=self.c
+        c.save(dict(w.DEFAULT,grid='FN31',regional=True))
+        now=int(time.time())//900*900
+        r=dict(tx_sign='K1ABC',rx_sign='W1ABC',epoch=now-86400+120,freq=14097100)
+        keep=dict(r,tx_sign='K2ABC',epoch=r['epoch']+120)
+        with patch('time.time',return_value=now):
+            c.record('regional',dict(epoch=now,spots=[r,keep,dict(r,epoch=now+1),dict(r,freq=1)]))
+            self.assertEqual(c.public,[keep,r])
+        with patch('time.time',return_value=now+121):
+            c.record('xray',dict(epoch=now,points=[]))
+            self.assertEqual(c.public,[keep])
+
+    def test_regional_overlap(self):
+        c=self.c
+        c.save(dict(w.DEFAULT,grid='FN31',regional=True))
+        now=int(time.time())//900*900+600
+        spot=dict(tx_sign='K1ABC',rx_sign='W1ABC',tx_loc='FN31',rx_loc='CM97',epoch=now-120,snr=-4,freq=14097100)
+        corrected=dict(spot,snr=-8)
+        future=dict(spot,epoch=now+120)
+        def download(rows):
+            raw='\n'.join(map(json.dumps,rows)).encode()
+            with patch.object(f,'get',return_value=(raw,{})):
+                return f.regional(c.grid,c.regional.previous)
+        with patch('time.time',return_value=now):
+            c.record('regional',download([spot,future]))
+            self.assertEqual(len(c.public),1)
+            self.assertNotIn('_lines',c.feeds['regional'])
+            with patch.object(f,'band',wraps=f.band) as band:
+                c.record('regional',download([spot]))
+                band.assert_not_called()
+            with patch.object(c,'write',side_effect=w.sqlite3.OperationalError('full')):
+                with self.assertRaises(w.sqlite3.OperationalError):
+                    c.record('regional',download([spot,corrected]))
+            # The failed transaction must not suppress the corrected row on retry.
+            c.record('regional',download([spot,corrected,future]))
+            self.assertEqual(c.public[0]['snr'],-8)
+            self.assertEqual(len(c.regional.previous),2)
+        with patch('time.time',return_value=now+120):
+            c.record('regional',download([spot,corrected,future]))
+            self.assertEqual(c.public[0]['epoch'],now+120)
+            self.assertEqual(c.db.execute('SELECT count(*) FROM spots').fetchone()[0],3)
+            c.setgrid('CM97')
+            self.assertFalse(c.regional.previous)
+            c.record('regional',download([spot]))
+            self.assertFalse(c.public[0]['nearTx'])
+
+    def test_regional_restart_cadence(self):
+        c=self.c
+        c.save(dict(w.DEFAULT,grid='FN31',regional=True))
+        now=int(time.time())
+        c.record('regional',dict(epoch=now,spots=[]))
+        c=w.Cache(self.path)
+        self.addCleanup(c.db.close)
+        def cycle(age,delay):
+            start=c.feeds['regional']['updated']+age
+            clock=[start]
+            calls=[]
+            async def advance(seconds):
+                if calls:raise asyncio.CancelledError
+                clock[0]+=seconds
+            def fetch(grid,previous):
+                calls.append((grid,clock[0]-start))
+                return dict(epoch=clock[0],spots=[])
+            with patch('time.time',side_effect=lambda:clock[0]),patch.object(f,'regional',fetch),patch('asyncio.sleep',advance):
+                with self.assertRaises(asyncio.CancelledError):asyncio.run(c.collect('regional'))
+            self.assertEqual(calls,[('FN31',delay)])
+        cycle(233,67)
+        cycle(301,0)
+        cycle(-20,0)
+
     def test_direction(self):
         self.assertAlmostEqual(f.limit(3,10,0),3)
         self.assertAlmostEqual(f.limit(3,10,3000),10)
@@ -219,9 +375,12 @@ HDMI-1 connected 1280x720+0+0 (normal)
 
     def test_feed(self):
         spot=dict(tx_sign='K1ABC',rx_sign='W1ABC',tx_loc='FN31',rx_loc='CM97',epoch=100,snr=-4,freq='14097100')
-        with patch.object(f,'get',return_value=(json.dumps(spot).encode(),{})) as fetch:
+        rows=[spot,dict(spot,tx_loc='cm97',rx_loc='FN31'),dict(spot,rx_loc='XXX'),dict(spot,tx_sign='?')]
+        raw=('\n'.join(map(json.dumps,rows))+'\n').encode()
+        with patch.object(f,'get',return_value=(raw,{})) as fetch,patch.object(f,'nearby',wraps=f.nearby) as nearby:
             result=f.regional('FN31')
-            self.assertTrue(result['spots'][0]['nearTx'])
+            nearby.assert_called_once_with('FN31')
+            self.assertEqual([r['nearTx'] for r in result['spots']],[True,False])
             self.assertNotIn('K1ABC',fetch.call_args[0][0])
             self.assertEqual(f.band(result['spots'][0]['freq']),'20')
         with patch.object(f,'contours',return_value=(123,{})):
@@ -411,6 +570,91 @@ HDMI-1 connected 1280x720+0+0 (normal)
             self.assertEqual(c.read('settings',{})['external'],mode)
             self.assertEqual(c.request(dict(op='display')),dict(external=mode,delay=0))
         with self.assertRaises(ValueError):c.save(dict(old,external='Unknown'))
+
+    def test_dormant_policy(self):
+        c=self.c
+        off=dict(w.DEFAULT,solar=False,grid='FN31')
+        for prefs in (dict(solar=True),dict(regional=True),dict(alerts=True),dict(dormant=False),
+                      dict(main='WSPR',idle=5),dict(main='WorldView',idle=1),
+                      dict(external='WSPR'),dict(external='WorldView')):
+            c.save(dict(off,**prefs))
+            self.assertFalse(c.sleeping(),prefs)
+        with self.assertRaises(ValueError):c.save(dict(off,dormant=1))
+        legacy=off.copy()
+        del legacy['dormant']
+        c.save(dict(off,dormant=False))
+        c.save(legacy)
+        self.assertFalse(c.cfg['dormant'])
+        with c.db:c.write('settings',legacy)
+        restored=w.Cache(self.path)
+        self.addCleanup(restored.db.close)
+        self.assertTrue(restored.sleeping())
+        self.assertTrue(restored.request(dict(op='poll'))['dormant'])
+
+    def test_dormant_workers(self):
+        async def exercise():
+            c=self.c
+            c.save(dict(w.DEFAULT,solar=False,band='Follow',hf=dict(w.hf.DEFAULT,watts=0)))
+            with patch.object(c,'evaluate') as watch,patch.object(w,'cat_band',return_value='20') as band, \
+                 patch.object(w.hf,'power',return_value=10) as power,patch.object(c.hf,'rotate') as rotate, \
+                 patch.object(asyncio,'open_unix_connection',create=True,new_callable=AsyncMock,side_effect=OSError) as connect:
+                jobs=[c.monitor(),c.watch(),c.follow(),c.hf.work(),c.hf.follow_power(),c.hf.maintain()]
+                tasks=[asyncio.create_task(job) for job in jobs]
+                try:
+                    await asyncio.sleep(.03)
+                    for check in (watch,band,power,rotate,connect):check.assert_not_called()
+                    self.assertTrue(all(not job.done() for job in tasks))
+                    c.panel(self,True)
+                    for _ in range(50):
+                        if all(x.called for x in (watch,band,power,rotate,connect)):break
+                        await asyncio.sleep(.01)
+                    for check in (watch,band,power,rotate,connect):check.assert_called_once()
+                    c.panel(self,False)
+                    self.assertTrue(c.sleeping())
+                finally:
+                    for t in tasks:t.cancel()
+                    await asyncio.gather(*tasks,return_exceptions=True)
+        asyncio.run(exercise())
+
+    def test_dormant_panels_and_display_wake(self):
+        c=self.c
+        c.save(dict(w.DEFAULT,solar=False))
+        class Panel:
+            def __init__(self):
+                self.reader=asyncio.StreamReader()
+                self.replies=asyncio.Queue()
+                self.task=asyncio.create_task(c.client(self.reader,self))
+            def write(self,data):self.replies.put_nowait(json.loads(data))
+            async def drain(self):pass
+            def close(self):self.reader.feed_eof()
+            async def send(self,**cmd):
+                self.reader.feed_data((json.dumps(cmd)+'\n').encode())
+                return await asyncio.wait_for(self.replies.get(),1)
+        async def exercise():
+            a,b=Panel(),Panel()
+            frontend,hdmi=Panel(),Panel()
+            for p,key in ((frontend,'main'),(hdmi,'external')):
+                reply=await p.send(op='display',screen=key,watch=True)
+                self.assertTrue(reply['parked'])
+                self.assertEqual(reply[key],'K4')
+            self.assertTrue((await a.send(op='poll'))['dormant'])
+            self.assertFalse((await a.send(op='open'))['dormant'])
+            self.assertFalse((await b.send(op='poll',visible=True))['dormant'])
+            self.assertFalse((await a.send(op='close'))['dormant'])
+            b.close()
+            await asyncio.wait_for(b.task,1)
+            self.assertTrue(c.sleeping())
+            self.assertEqual(len(c.parked),2)
+            self.assertFalse((await a.send(op='open'))['dormant'])
+            answer=await a.send(op='settings',settings=dict(c.cfg,external='WSPR'))
+            self.assertTrue(answer['settingsSaved'])
+            await asyncio.wait_for(asyncio.gather(frontend.task,hdmi.task),1)
+            self.assertFalse(c.parked)
+            self.assertFalse((await a.send(op='close'))['dormant'])
+            a.close()
+            await asyncio.wait_for(a.task,1)
+            self.assertFalse(c.panels)
+        asyncio.run(exercise())
 
     def test_independent_displays(self):
         c=self.c

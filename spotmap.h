@@ -97,6 +97,7 @@ struct Reports {
 };
 
 class SpotMap final : public QWidget {
+    friend struct IdleTest;
     struct Target { QPoint center; QRect label; QVector<MapItem> records; };
     QVector<Target> targets;
     MapInfo *info;
@@ -231,7 +232,7 @@ class SpotMap final : public QWidget {
                 bool blank=advance && info->isHidden();
                 if(blank)for(auto &t:targets)if(t.label.contains(e->pos()) || QLineF(t.center,e->pos()).length()<20){blank=false;break;}
                 if(advance && gesture.elapsed()>=600)advance(0);
-                else if(blank)advance(1);
+                else if(blank && !predictionMap)advance(1);
                 else selectAt(e->pos());
             }
         }
@@ -241,12 +242,15 @@ class SpotMap final : public QWidget {
     QPointF project(QPointF p) const {
         return {(p.x()+180)*width()/360.,(90-p.y())*height()/180.};
     }
-    void drawRoute(QPainter &p,QPointF a,QPointF end) {
+    QPainterPath routePath(QPointF a,QPointF end,bool longArc)const {
         double d=angle(a,end);
-        if(d<1e-7 || qAbs(qSin(d))<1e-7) return;
+        if(d<1e-7 || qAbs(qSin(d))<1e-7)return {};
+        // Use a signed rotation for the long way around. Its sine must keep
+        // the same sign as the short arc or the interpolated points are antipodes.
+        if(longArc)d-=2*M_PI;
         QPointF last=project(a);
         QPainterPath route(last);
-        const int segments=qBound(32,qCeil(60*d*qSqrt(scale)),720);
+        const int segments=qBound(32,qCeil(60*qAbs(d)*qSqrt(scale)),720);
         for(int i=1;i<=segments;i++) {
             double t=i/double(segments);
             auto component=[&](double u,double v){return u*qSin((1-t)*d)+v*qSin(t*d);};
@@ -265,6 +269,10 @@ class SpotMap final : public QWidget {
             route.lineTo(here);
             last=here;
         }
+        return route;
+    }
+    void drawRoute(QPainter &p,QPointF a,QPointF end,bool longArc=false) {
+        auto route=routePath(a,end,longArc);
         p.drawPath(route);
         if(origin.x()+width()*scale<width()){
             p.save();
@@ -275,6 +283,13 @@ class SpotMap final : public QWidget {
     }
 #include "geolayers.h"
 public:
+    QString hfLegend;
+    QStringList hfLegendBands;
+    bool predictionMap=false,hfCompare=false,planPath=false,planLong=false;
+    QPointF planEnd;
+    QVector<QPointF> hfWarn;
+    void onAnalyze(std::function<void(QPointF,QString)> fn){info->analyze=fn;}
+    std::function<void(QPainter&)> drawLegend;
     QElapsedTimer gesture;
     std::function<void(int)> advance;
     bool viewingDetail()const{return !info->isHidden() || dragging;}
@@ -432,6 +447,12 @@ public:
         info->home=reports.home;info->miles=miles;
         if(atlas)ground(p);
         if(focusEvent)paintEventContext(p);
+        if(planPath && reports.located){
+            p.save();p.translate(origin);p.scale(scale,scale);
+            p.setPen(QPen(QColor("#ffd464"),1.7/scale));p.setBrush(Qt::NoBrush);
+            drawRoute(p,reports.home,planEnd,planLong);p.restore();
+            p.save();p.setPen(QPen(Qt::white,2));p.setBrush(QColor("#ffa643"));p.drawEllipse(screenPoint(planEnd),6,6);p.restore();
+        }
         if(reports.located && !predictions.isEmpty()){
             p.save();p.translate(origin);p.scale(scale,scale);
             for(const auto &r:predictions){
@@ -462,6 +483,7 @@ public:
                 auto clock=timeCursor?timeCursor:QDateTime::currentSecsSinceEpoch();
                 for(auto &r:reports.paths)if(r.tx==outbound){
                     qint64 age=clock-r.spots.first().toObject()["epoch"].toVariant().toLongLong();
+                    if(hfCompare){pen.setColor(r.regional?QColor(Qt::white):outbound?tx:rx);lines.setPen(pen);}
                     lines.setOpacity(atlas && !focusEvent?qBound(.24,1.-age/90000.,1.):1.);
                     drawRoute(lines,r.nearPoint,r.remote);
                 }
@@ -568,12 +590,18 @@ public:
             point(r.remote,r.call,combine?QColor(Qt::white):r.regional && !focusEvent?QColor("#b1bcff"):r.tx?tx:rx,items);
         }
         if(atlas)geography(p,used);
+        if(!hfWarn.isEmpty()){
+            p.save();p.setBrush(Qt::NoBrush);p.setPen(QPen(QColor("#ff9777"),1.3));
+            for(auto &end:hfWarn)p.drawEllipse(screenPoint(end),8,8);
+            p.restore();
+        }
+        if(!hfLegend.isEmpty() && drawLegend)drawLegend(p);
         if(!info->isHidden()){
             p.setBrush(Qt::NoBrush);
             p.setPen(QPen(Qt::white,2));
             p.drawEllipse(screenPoint(info->selected()),9,9);
         }
-        if(!idleMap && !solarOnly && (ionosphere?(readings.isEmpty() && !observed && skip<0 && overlay.isNull()):reports.paths.isEmpty())){
+        if(!idleMap && !hfCompare && !solarOnly && (ionosphere?(readings.isEmpty() && !observed && skip<0 && overlay.isNull()):reports.paths.isEmpty())){
             QRect box(204,height()-76,552,44);
             p.fillRect(box,QColor("#07121e"));
             p.setPen(Qt::white);

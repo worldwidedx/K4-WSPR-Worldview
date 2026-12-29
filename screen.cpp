@@ -72,10 +72,284 @@ static void check(QWidget &panel, QString name,bool hdmi=false) {
 }
 namespace wspr {
 struct IdleTest {
+    static void monitorAlerts(QJsonObject event){
+        MonitorMap output(nullptr,true);
+        auto &panel=*output.panel;
+        auto click=[&](QString key){
+            for(auto b:panel.findChildren<QPushButton*>()){
+                if(!b->isVisible() || (b->objectName()!=key && b->text()!=key))continue;
+                auto point=output.mapFromScene(b->mapTo(&panel,b->rect().center()));
+                assert(output.viewport()->rect().contains(point));
+                QMouseEvent down(QEvent::MouseButtonPress,point,Qt::LeftButton,Qt::LeftButton,Qt::NoModifier);
+                QMouseEvent up(QEvent::MouseButtonRelease,point,Qt::LeftButton,Qt::NoButton,Qt::NoModifier);
+                QApplication::sendEvent(output.viewport(),&down);
+                QApplication::sendEvent(output.viewport(),&up);
+                qApp->processEvents();return;
+            }
+            qFatal("Missing HDMI control %s",qPrintable(key));
+        };
+        auto fitted=[&](QWidget *page){
+            assert(page->isVisible() && output.transform().isIdentity());
+            assert(page->geometry()==output.viewport()->rect());
+            int font=panel.idleAtlas->alerts->font().pixelSize();
+            for(auto b:page->findChildren<QPushButton*>(QString(),Qt::FindDirectChildrenOnly)){
+                if(!b->isVisible())continue;
+                assert(page->rect().contains(b->geometry()));
+                assert(b->font().pixelSize()==font);
+                assert(b->fontMetrics().horizontalAdvance(b->text())<=b->width());
+            }
+        };
+        auto alerts=event["inbox"].toArray();
+        auto sample=alerts.first().toObject();
+        auto reports=sample["reports"].toArray();
+        while(reports.size()<35)reports.append(reports.first().toObject());
+        sample["reports"]=reports;alerts[0]=sample;
+        for(int i=9;i<=45;++i){sample["id"]=i;alerts.append(sample);}
+        event["inbox"]=alerts;
+        auto cfg=event["settings"].toObject();
+        for(bool full:{false,true}){
+            cfg["externalFull"]=full;event["settings"]=cfg;
+            output.resize(full?QSize(2560,1440):QSize(1280,720));output.show();panel.ingest(event);qApp->processEvents();
+            panel.monitorMotion();click("idleAlerts");fitted(panel.inboxPage);
+            assert(panel.inboxRows.size()>6);
+            click("Next");assert(panel.offset==panel.inboxRows.size());
+            output.resize(full?QSize(3840,2160):QSize(1920,1080));qApp->processEvents();fitted(panel.inboxPage);
+            assert(panel.offset%panel.inboxRows.size()==0);
+            if(panel.offset)click("Previous");
+            assert(panel.inboxRows.first()->font().pixelSize()==(full?26:16));
+            assert(panel.inboxRows.first()->width()>.95*output.width());
+            if(!full)check(panel,"external-alerts-1080",true);
+            click("alertRow0");fitted(panel.openingPage);
+            assert(panel.openingMap->width()>.95*output.width());
+            if(!full)check(panel,"external-opening-1080",true);
+            click("Stations");fitted(panel.stationPage);
+            assert(panel.stationRows.size()>7);
+            click("Next");assert(panel.reportOffset==panel.stationRows.size());
+            click("Previous");assert(panel.reportOffset==0);
+            if(!full)check(panel,"external-stations-1080",true);
+            click("‹ Opening");click("‹ Alerts");click("History   6");
+            click("Clear History");fitted(panel.clearPage);
+            if(!full)check(panel,"external-clear-1080",true);
+            click("Cancel");click("Back");
+            assert(panel.idleAtlas->isVisible() && output.transform().isIdentity());
+            assert(output.sceneRect()==QRectF(panel.rect()));
+            assert((panel.idleAtlas->chart()->size()==panel.size())==full);
+        }
+    }
+    static void dormancy(WorldPanel &a){
+        auto before=a.draft;
+        auto b=a.options["dormant"];
+        assert(b && b->isVisible() && b->text().startsWith("On"));
+        b->click();assert(!a.draft["dormant"].toBool());
+        check(a,"atlas-dormant-off");
+        b->click();
+        for(auto key:{"solar","regional","alerts"})a.draft[key]=true;
+        a.draft["main"]="WorldView";a.draft["external"]="WSPR";
+        a.showSettings();
+        assert(a.setupNote->text().endsWith("External display."));
+        check(a,"atlas-dormant-busy");
+        for(auto key:{"solar","regional","alerts"})a.draft[key]=false;
+        a.draft["main"]="K4";a.draft["external"]="K4";
+        a.showSettings();
+        assert(a.setupNote->text().startsWith("Sleeps when closed."));
+        check(a,"atlas-dormant-ready");
+        a.draft=before;a.showSettings();
+    }
+    static void checkMapHelp(WorldPanel &panel,bool mouse,bool predictions,QString step="map"){
+        assert(panel.predictionBandHelp->isVisible()==predictions);
+        assert(panel.mapAction->text().startsWith(predictions?"Prediction maps":"Live maps"));
+        assert(panel.mapAction->text().contains(mouse?"Left-click":"Tap"));
+        assert(panel.mapResult->text().contains(predictions?"Predict":"empty space"));
+        assert(panel.mapHold->text().contains(mouse?"left button":"finger"));
+        assert(panel.mapDrag->text().contains("next "+step));
+        assert(panel.mapDrag->text().contains(mouse?"wheel":"Swipe"));
+        assert(panel.mapDrag->text().contains("pan"));
+        for(auto l:{panel.mapAction,panel.mapResult,panel.mapHold,panel.mapDrag,panel.predictionBandHelp})
+            if(l->text().contains(QChar(0x2026)))qFatal("Map help clipped: %s",qPrintable(l->text()));
+    }
+    static void testHF(WorldPanel &a,std::function<void(QString)> tap){
+        tap("Setup");tap("Propagation");check(a,"hf-setup");
+        for(QString k:{"watts","height","mode","sun","arc","noise","metric"}){
+            a.hfFields[k]->click();check(a,"hf-"+k);
+            if(k=="sun"){tap("+10");check(a,"hf-manual");}
+            tap("Back");
+        }
+        tap("Cancel");
+        a.editRules(false);tap("P.533 alerts   ›");check(a,"hf-alerts");tap("Done");tap("Cancel");tap("Cancel");
+        tap("Conditions");tap("planMenu");check(a,"hf-menu");
+        QByteArray data;
+        for(int i=0;i<16200;i++){data+=char(i%180*100/180);data+=char(147);data+=char(97);data+=char(1+i%180/18);}
+        QJsonObject reply{{"step",2},{"epoch",double(a.now())},{"pixels",QString::fromLatin1(data.toBase64())},{"digest","sample"},
+            {"ssn",51},{"mode","SSB"},{"target",10},{"watts",100},{"arc","Short"},{"localOffset",-28800}};
+        for(auto v:hfMaps()){
+            tap("plan_"+v);
+            if(v=="Reliability"){a.pick("60");assert(a.actual=="60" && a.selected=="40");}
+            reply["token"]=a.front.request("M")["token"];
+            a.ingestHF(reply);assert(!a.map->overlay.isNull());check(a,"hf-map-"+v);
+            if(v=="Forecast"){tap("+1 h");tap("Play");tap("Pause");tap("Now");}
+            if(v!="Compare")tap("Choose map  ›");
+        }
+        a.inspectHF({139.7,35.7},"PM95");
+        QJsonArray hs;
+        for(int h=0;h<24;h++){
+            QJsonArray bs;
+            for(int b=0;b<10;b++)bs.append(QJsonArray{(10*h+b*6)%101,17.2,-97,19.8,23.3,7.2,0});
+            hs.append(bs);
+        }
+        QJsonArray offsets;
+        for(int h=0;h<=24;h++)offsets.append(h<2?-28800:-25200);
+        reply["epoch"]=double(QDateTime(QDate(2026,3,8),QTime(8,0),Qt::UTC).toSecsSinceEpoch());
+        reply["offsets"]=offsets;
+        reply["hours"]=hs;reply["luf"]=8.3;reply["token"]=a.pointRequest()["token"];
+        a.ingestHF(reply);check(a,"hf-path");
+        assert(a.matrix->heading(0)=="08" && a.matrix->zone->text()=="UTC");
+        tap("hfTimeZone");
+        assert(a.matrix->heading(0)=="00" && a.matrix->heading(1)=="01" && a.matrix->heading(2)=="03");
+        assert(a.matrix->zone->text()=="Local" && a.windowHF->text().contains("local"));
+        assert(a.matrix->hours==hs && a.matrix->selected==0);
+        check(a,"hf-path-local");
+        for(int i=0;i<=24;i++)offsets[i]=19800;
+        reply["offsets"]=offsets;a.ingestHF(reply);
+        assert(a.matrix->heading(0)=="13:30");
+        check(a,"hf-path-half");
+        tap("hfTimeZone");
+        tap("Short path  ›");reply["token"]=a.pointRequest()["token"];a.ingestHF(reply);check(a,"hf-long");
+        tap("‹ Map");tap("Conditions");assert(a.actual=="40");
+        {
+            MonitorMap output(nullptr,true);
+            auto &panel=*output.panel;
+            auto state=a.state,cfg=state["settings"].toObject();
+            cfg["externalFull"]=true;state["settings"]=cfg;state["grid"]="DM14";
+            panel.ingest(state);output.show();
+            panel.inspectHF({-47.9,-15.8},"PT2FHC");
+            for(int h=0;h<=24;h++)offsets[h]=-28800;
+            reply["offsets"]=offsets;
+            reply["epoch"]=double(QDateTime(QDate(2026,12,25),QTime(5,0),Qt::UTC).toSecsSinceEpoch());
+            reply["token"]=panel.pointRequest()["token"];
+            panel.ingestHF(reply);
+            for(auto size:{QSize(1280,720),QSize(1920,1080),QSize(2560,1440),QSize(3840,2160)}){
+                output.resize(size);qApp->processEvents();
+                assert(panel.hfDetail->geometry()==QRect(QPoint(),size));
+                assert(panel.matrix->width()>.94*size.width() && panel.matrix->height()>.35*size.height());
+                assert(panel.pathMap->width()>.48*size.width() && panel.pathMap->height()>.43*size.height());
+                assert(!panel.pathMap->geometry().intersects(panel.matrix->geometry()));
+                assert(panel.matrix->heading(0)=="05" && panel.matrix->zone->text()=="UTC");
+                if(size.height()<=1080)check(panel,QString("hf-detail-hdmi-%1").arg(size.height()),true);
+                panel.matrix->zone->click();qApp->processEvents();
+                assert(panel.matrix->heading(0)=="21" && panel.matrix->hour(0).date()==QDate(2026,12,24));
+                assert(panel.matrix->heading(3)=="00" && panel.matrix->hours==hs);
+                if(size.height()==1080)check(panel,"hf-detail-hdmi-local",true);
+                panel.matrix->zone->click();
+                assert(panel.matrix->heading(0)=="05" && panel.matrix->zone->text()=="UTC");
+                auto m=panel.pathMap;
+                for(auto dest:{QPointF(135.,34.5),QPointF(-47.9,-15.8)}){
+                    auto home=m->reports.home;
+                    for(bool longArc:{false,true}){
+                        auto route=m->routePath(home,dest,longArc);
+                        assert(QLineF(route.currentPosition(),m->project(dest)).length()<.01);
+                        assert(QLineF(route.pointAtPercent(0),m->project(home)).length()<.01);
+                        for(int i=1;i<route.elementCount();++i){
+                            auto pt=route.elementAt(i);
+                            if(pt.isLineTo())assert(QLineF(route.elementAt(i-1),pt).length()<m->width()*.05);
+                        }
+                    }
+                }
+                if(size.height()==1080){
+                    panel.inspectHF({135.,34.5},"JH3KTL");panel.pathToggle->click();
+                    reply["token"]=panel.pointRequest()["token"];panel.ingestHF(reply);
+                    assert(panel.pathMap->planLong);
+                    check(panel,"hf-detail-hdmi-long",true);
+                }
+            }
+        }
+        for(bool hdmi:{false,true}){
+            IdleAtlas idle(a.parentWidget(),hdmi);
+            if(hdmi)idle.monitorSize({1920,1080});
+            auto state=a.state,cfg=state["settings"].toObject();
+            for(auto v:hfMaps()){
+                auto key=hdmi?"externalShow":"mainShow";
+                cfg[key]=QJsonObject{{"maps",QJsonArray{v}},{"band","20"},{"mode","Fixed"}};
+                state["settings"]=cfg;
+                idle.start();idle.sync(state,a.now(),true);
+                idle.frame.data=reply;idle.refreshHF();
+                if(hdmi){
+                    assert(idle.map->hfGrid.size()==QSize(182,90));
+                    assert(idle.map->width()==1920 && idle.map->height()>=948);
+                    cfg["externalFull"]=true;state["settings"]=cfg;idle.sync(state,a.now(),true);
+                    idle.frame.data=reply;idle.refreshHF();
+                    assert(idle.map->size()==QSize(1920,1080));
+                    cfg["externalFull"]=false;state["settings"]=cfg;
+                }else assert(!idle.map->overlay.isNull());
+                check(idle,(hdmi?"hf-hdmi-":"hf-lcd-")+v,hdmi);
+            }
+            idle.hide();
+            // Inspect a path from a filtered rotation, including the legend, top bands and row selector.
+            WorldPanel preview(a.parentWidget(),true,hdmi);
+            cfg[hdmi?"externalShow":"mainShow"]=QJsonObject{{"maps",QJsonArray{"Best"}},{"mode","Fixed"},
+                {"hfBand","Rotate"},{"hfBands",QJsonArray{"40","15","10"}},{"limitHF",true}};
+            state["settings"]=cfg;
+            if(hdmi)preview.monitorSize({1920,1080});
+            preview.ingest(state);preview.present(true);
+            auto &filtered=preview.idleAtlas->frame;
+            auto req=filtered.request("I");
+            assert(req["bands"].toArray()==QJsonArray({"40","15","10"}));
+            reply["token"]=req["token"];
+            preview.ingestHF(reply);
+            assert(preview.idleAtlas->map->hfLegendBands==QStringList({"40","15","10"}));
+            preview.inspectHF({135.,34.5},"PM95");
+            reply["token"]=preview.pointRequest()["token"];
+            preview.ingestHF(reply);
+            assert(preview.matrix->indices==QVector<int>({3,7,9}) && preview.matrix->band==3);
+            assert(preview.bestHF->text().contains("40m") && !preview.bestHF->text().contains("12m"));
+            preview.pathBand->click();assert(preview.matrix->band==7);
+            check(preview,hdmi?"filtered-path-hdmi":"filtered-path-lcd",hdmi);
+            preview.pathBand->click();preview.pathBand->click();assert(preview.matrix->band==3);
+            preview.hide();
+        }
+    }
     static void checkDraft(const WorldPanel &panel){
         auto show=panel.draft.value("externalShow").toObject();
-        assert(show.size()==7 && !show.contains("events") && !show.contains("choose"));
+        assert(show.size()==11 && !show.contains("events") && !show.contains("choose"));
         assert(show["mode"]=="Adaptive" && show["band"]=="20");
+        assert(show["hfBand"]=="Rotate" && show["limitHF"].toBool());
+        assert(show["hfBands"].toArray()==QJsonArray({"60","40","15"}));
+        assert(show["liveBands"].toArray()==QJsonArray({"20","6"}));
+    }
+    static void bandEditor(WorldPanel &a,bool planning,std::function<void(QString)> tap){
+        auto original=a.editShow;
+        auto key=planning?"hfBands":"liveBands";
+        auto picks=planning?QStringList{"60","40","15"}:QStringList{"20","6"};
+        tap("show_choose_");
+        assert(a.bandModes["All"]->isVisible()!=planning);
+        assert(a.bandModes["60"]->isVisible()==planning && a.bandModes["6"]->isVisible()!=planning);
+        assert(a.rotationChecks.first()->isHidden());
+        assert(a.bandModes[planning?"20":"All"]->isChecked());
+        check(a,planning?"hf-bands":"idle-bands");
+        tap("show_band_Follow");tap("show_band_Rotate");tap("Clear");
+        assert(a.bandModes["20"]->isHidden());
+        assert(!a.bandDone->isEnabled());tap("Cancel");assert(a.editShow==original);
+        tap("show_choose_");tap("show_band_Rotate");tap("Clear");tap("Select all");
+        assert(a.chosen(a.rotationChecks).size()==10);tap("Done");
+        check(a,planning?"all-hf-rotation":"all-live-rotation");
+        tap("show_choose_");tap("Clear");
+        for(const auto &b:picks){
+            auto box=a.findChild<QCheckBox*>("rotateBand"+b);
+            assert(box && box->isVisible() && box->isEnabled());
+            QPoint center=box->rect().center();
+            QMouseEvent press(QEvent::MouseButtonPress,center,Qt::LeftButton,Qt::LeftButton,Qt::NoModifier);
+            QMouseEvent release(QEvent::MouseButtonRelease,center,Qt::LeftButton,Qt::NoButton,Qt::NoModifier);
+            QApplication::sendEvent(box,&press);QApplication::sendEvent(box,&release);
+            assert(box->isChecked());
+            assert(a.bandDone->isEnabled()==(b!=picks.first()));
+        }
+        assert(a.limitComparison->isVisible()==planning);
+        if(planning)a.limitComparison->click();
+        check(a,planning?"prediction-checks":"live-checks");
+        for(auto l:a.bandPage->findChildren<QLabel*>())if(l->isVisible())assert(!l->text().contains(QChar(0x2026)));
+        tap("Done");
+        assert(a.editShow[key].toArray()==QJsonArray::fromStringList(picks));
+        assert(a.showButtons["choose_"]->text().contains(planning?"Rotate 3 bands":"Rotate 2 bands"));
+        tap("show_choose_");assert(a.chosen(a.rotationChecks)==a.editShow[key].toArray());tap("Cancel");
     }
     static void run(QWidget *parent,QJsonObject event){
         IdleAtlas player(parent,true);
@@ -151,6 +425,115 @@ struct IdleTest {
         data["model"]=QJsonObject{{"epoch",double(t)},{"sectors",sectors}};
         event["feeds"]=data;player.sync(event,t+108,true);
         assert(player.legend->text().contains("No F2 return"));
+        for(bool external:{false,true}){
+            IdleAtlas p(parent,external);
+            auto key=external?"externalShow":"mainShow";
+            auto load=[&](){
+                cfg[key]=options;event["settings"]=cfg;
+                p.start();p.sync(event,t+120,true);
+            };
+            options["skip"]=false;options["mode"]="Rotate";options["band"]="All";options["hfBand"]="40";
+            options["maps"]=QJsonArray{"WSPR","Reliability","Signal","Forecast","Compare","Best"};
+            load();assert(p.band()=="All" && p.map->reports.paths.size()==1);
+            auto tapMap=[&]{
+                QPoint pos(520,280);
+                QMouseEvent down(QEvent::MouseButtonPress,pos,Qt::LeftButton,Qt::LeftButton,Qt::NoModifier);
+                QMouseEvent up(QEvent::MouseButtonRelease,pos,Qt::LeftButton,Qt::NoButton,Qt::NoModifier);
+                QApplication::sendEvent(p.map,&down);QApplication::sendEvent(p.map,&up);
+            };
+            tapMap();assert(p.view()=="Reliability" && p.map->hfLegend.isEmpty());
+            tapMap();assert(p.view()=="Reliability" && p.map->viewingDetail());
+            p.advance(-1);assert(p.view()=="WSPR");
+            for(int i=0;i<4;i++){p.advance(1);assert(p.frame.band=="40" && p.frame.request("I")["band"]=="40");}
+            p.advance(1);assert(p.view()=="Best" && !p.frame.request("I").contains("bands"));
+            p.advance(1);assert(p.band()=="All");
+            event["radio"]="60";options["hfBand"]="Follow";load();p.advance(1);
+            assert(p.frame.band=="60");
+            options["maps"]=QJsonArray{"WSPR","Signal"};
+            options["band"]="Rotate";options["liveBands"]=QJsonArray{"40","20"};
+            options["hfBand"]="Rotate";options["hfBands"]=QJsonArray{"20","15","10"};
+            options["limitHF"]=true;load();
+            QStringList split={"40 WSPR","20 WSPR","20 Signal","15 Signal","10 Signal"};
+            assert(p.count()==split.size());
+            for(auto expected:split){
+                assert(p.band()+" "+p.view()==expected);
+                p.advance(1);
+            }
+            p.advance(-1);assert(p.band()=="10");p.advance(1);assert(p.band()=="40");
+            options["hfBand"]="Follow";event["radio"]="60";load();
+            assert(p.band()=="60" && p.view()=="Signal");
+            event["radio"]="30";p.sync(event,t+121,true);assert(p.band()=="30" && p.view()=="Signal");
+            p.advance(-1);assert(p.band()=="40" && p.view()=="WSPR");
+            options["hfBand"]="Rotate";
+            options["maps"]=QJsonArray{"WSPR"};options["skip"]=true;
+            load();assert(p.band()=="20");p.advance(1);assert(p.band()=="20");
+            options["maps"]=QJsonArray{"Best"};load();assert(p.count()==1);
+            assert(p.frame.request("I")["bands"]==options["hfBands"]);
+            options["band"]="All";
+            options["maps"]=QJsonArray{"Forecast","WSPR"};options["skip"]=false;load();
+            const auto start=t+120;
+            auto ready=[&]{
+                p.frame.data=QJsonObject{{"step",10},{"pixels",QString::fromLatin1(QByteArray(648*4,40).toBase64())},
+                                         {"epoch",double(t/3600*3600+p.frame.hour*3600)}};
+                p.refreshHF();
+            };
+            assert(p.frame.request("I")["slideshow"].toBool() && !p.frame.request("M").contains("slideshow"));
+            assert(p.title->text().contains("This hour"));
+            ready();
+            for(int sec=1;sec<15;sec++){
+                p.sync(event,start+sec,true);
+                assert(p.view()=="Forecast" && p.frame.hour==0 && p.band()=="20");
+            }
+            p.sync(event,start+15,false);assert(p.view()=="WSPR");
+            p.sync(event,start+30,false);assert(p.view()=="Forecast" && p.frame.hour==0 && p.band()=="15");
+            p.advance(1);p.advance(1);assert(p.frame.hour==0 && p.band()=="10");
+            p.advance(1);p.advance(1);assert(p.frame.hour==1 && p.band()=="20" && p.title->text().contains("+1 h"));
+            p.advance(-1);p.advance(-1);assert(p.frame.hour==0 && p.band()=="10");
+            options["maps"]=QJsonArray{"Forecast"};options["mode"]="Fixed";options["seconds"]=60;
+            options["hfBand"]="17";load();ready();
+            p.sync(event,start+59,true);assert(p.frame.hour==0);
+            p.sync(event,start+60,false);assert(p.band()=="17" && p.frame.hour==1);
+            p.advance(0);p.sync(event,start+300,true);assert(p.frame.hour==1);
+            p.advance(-1);p.advance(-1);assert(p.frame.hour==23 && p.paused);
+            p.advance(0);p.sync(event,start+360,false);assert(p.frame.hour==0);
+            // Distinct live and P.533 lists from a K4 with no 160 m antenna.
+            options["band"]="Rotate";options["hfBand"]="Rotate";
+            options["liveBands"]=QJsonArray{"80","40","30","20","17","15","12","10","6"};
+            options["hfBands"]=QJsonArray{"80","60","40","30","20","17","15","12","10"};
+            options["mode"]="Rotate";options["seconds"]=15;
+            options["maps"]=QJsonArray{"WSPR","MUF","Paths","Openings","Aurora","Absorption","Greyline",
+                "Reliability","Signal","Best","Forecast","Compare"};
+            load();
+            QStringList expected;
+            for(QString b:{"80","60","40","30","20","17","15","12","10","6"}){
+                if(b=="6"){expected<<"6 WSPR"<<"6 Openings";continue;}
+                if(b!="60")for(QString v:{"WSPR","MUF","Paths","Openings","Aurora","Absorption","Greyline"})expected<<b+" "+v;
+                expected<<b+" Reliability"<<b+" Signal";
+                if(b=="80")expected<<"80 Best";
+                expected<<b+" Forecast";
+                if(b!="60")expected<<b+" Compare";
+            }
+            assert(p.count()==expected.size()*24);
+            for(auto step:expected){
+                assert(p.band()+" "+p.view()==step);
+                if(p.view()=="Forecast")assert(p.frame.hour==0);
+                p.advance(1);
+            }
+            assert(p.band()=="80" && p.view()=="WSPR");
+            for(int i=expected.size()-1;i>=0;--i){
+                p.advance(-1);assert(p.band()+" "+p.view()==expected.at(i));
+            }
+            options["skip"]=true;load();
+            int prev=-1;
+            const auto order=hfBands()+QStringList{"6"};
+            do{
+                int j=order.indexOf(p.band());assert(j>=prev && j>0);prev=j;
+                if(p.view()=="Forecast")assert(p.frame.hour==0);
+                p.advance(1);
+            }while(p.index<p.tour.size());
+            assert(p.band()=="80");
+            options["limitHF"]=false;
+        }
     }
 };
 }
@@ -280,7 +663,7 @@ int main(int argc,char **argv) {
     assert(reports.open(QIODevice::ReadOnly));
     QJsonObject cfg{{"call","K1ABC"},{"grid","FN42"},{"power",37},{"pct",20},{"hz",1500},
         {"idle",0},{"hop",false},{"balanced",true},{"bands",QJsonArray{"20"}},{"psk",true},{"wsprnet",true},
-        {"lookup",true},{"solar",true},{"band","20"},{"dawn",QJsonArray{"20","40"}},
+        {"lookup",true},{"solar",true},{"dormant",true},{"band","20"},{"dawn",QJsonArray{"20","40"}},
         {"dusk",QJsonArray{"20","40"}},{"night",QJsonArray{"40"}},{"rxonly",QJsonArray{"6"}}};
     QJsonObject state{{"config",cfg},{"band","20"},{"dial",14095600},{"status","Stopped"},
         {"dials",QJsonObject{{"160",1836600},{"80",3568600},{"40",7038600},{"30",10138700},
@@ -368,6 +751,12 @@ int main(int argc,char **argv) {
     state["armed"]=false;state.remove("burst_hz");live.ingest(state);
     press("Map");check(live,"live-map");press("Back");
     press("Setup");check(live,"setup");
+    auto sleepBox=live.findChild<QCheckBox*>("wsprDormant");
+    assert(sleepBox && sleepBox->isVisible() && sleepBox->isChecked());
+    sleepBox->click();assert(!sleepBox->isChecked());check(live,"setup-dormant-off");sleepBox->click();
+    for(auto b:live.findChildren<QCheckBox*>())if(b->text()=="Fetch TX reports"){
+        b->click();check(live,"setup-dormant-ready");b->click();
+    }
     press("Upgrade from USB");check(live,"wspr-upgrade");press("Check Again");press("Cancel");
     press("Uninstall");check(live,"wspr-uninstall");press("Cancel");
     press("Select band     20 m   ▾");check(live,"operating-bands");
@@ -402,7 +791,7 @@ int main(int argc,char **argv) {
         box->click();assert(box->isChecked()!=before);
         box->click();++visible;
     }
-    assert(visible==4); // Hopping, WSPRnet, PSK Reporter and TX lookup.
+    assert(visible==5); // Dormant mode, hopping, WSPRnet, PSK Reporter and TX lookup.
     press("Schedule");check(live,"schedule");
     auto balanced=live.findChild<QCheckBox*>("balanced");
     assert(balanced && balanced->isChecked());
@@ -553,6 +942,8 @@ int main(int argc,char **argv) {
     QJsonArray areas{"Western US","Central US","Eastern US","Alaska","Western Canada","Central Canada","Eastern Canada","Greenland","Central America","Caribbean","South America","Hawaii","Western Europe","Northern Europe","Southern Europe","Eastern Europe","Western Asia","Central Asia","Southern Asia","Russia","Eastern Asia","South-Eastern Asia","Japan & Korea","Melanesia","Northern Africa","Western Africa","Middle Africa","Eastern Africa","Southern Africa","Australia","New Zealand","Antarctica","Unknown region"};
     event["alertAreas"]=areas;
     auto prefs=event["settings"].toObject();
+    prefs["dormant"]=true;
+    prefs["hf"]=QJsonObject{{"mode","SSB"},{"height",35},{"watts",100},{"sun",0},{"arc","Short"},{"noise","Residential"},{"metric","Margin"},{"weather",false},{"threshold",75},{"types",QJsonArray{}},{"lead",1}};
     prefs["alerts"]=true;prefs["alertRx"]=true;prefs["alertTx"]=true;prefs["alertXray"]=true;
     prefs["alertRegions"]=areas;prefs["alertBands"]=QJsonArray{"160","80","40","30","20","17","15","12","10","6"};
     event["settings"]=prefs;
@@ -578,6 +969,7 @@ int main(int argc,char **argv) {
     };
     check(atlas,"atlas");
     push("mapBand40");check(atlas,"atlas-40");
+    wspr::IdleTest::testHF(atlas,push);
     push("Full map");check(atlas,"atlas-full");push("Exit full");
     push("WSPR");push("mapBandAll");check(atlas,"atlas-spots");
     push("Heatmap");check(atlas,"atlas-heat");
@@ -605,6 +997,7 @@ int main(int argc,char **argv) {
     }
     push("Activity");check(atlas,"atlas-away");push("View activity map");check(atlas,"atlas-away-map");
     push("Setup");check(atlas,"atlas-setup");
+    wspr::IdleTest::dormancy(atlas);
     push("Display options");check(atlas,"display-default");
     for(QString main:{"K4","WSPR","WorldView"})for(QString ext:{"K4","WSPR","WorldView"}){
         push("main_"+main);push("external_"+ext);
@@ -617,6 +1010,13 @@ int main(int argc,char **argv) {
     }
     push("externalFull_full");
     push("external_options");check(atlas,"idle-setup");
+    wspr::IdleTest::checkMapHelp(atlas,true,false);
+    push("moreMaps");check(atlas,"hf-rotation");wspr::IdleTest::checkMapHelp(atlas,true,true);
+    push("show_maps_Forecast");wspr::IdleTest::checkMapHelp(atlas,true,true,"hour");
+    assert(atlas.findChild<QPushButton*>("show_seconds_15")->isEnabled());
+    wspr::IdleTest::bandEditor(atlas,true,push);
+    wspr::IdleTest::checkMapHelp(atlas,true,true,"band");check(atlas,"forecast-bands");
+    push("Cancel");push("external_options");
     assert(!atlas.findChild<QPushButton*>("showOnK4")->isVisible());
     push("show_mode_Adaptive");push("show_maps_Paths");push("show_maps_MUF");push("show_maps_Aurora");
     push("show_overlay_");check(atlas,"idle-adaptive");
@@ -626,7 +1026,11 @@ int main(int argc,char **argv) {
     assert(example->text().endsWith("15 s, then your previous map returns."));
     push("show_seconds_60");
     push("show_events_");check(atlas,"idle-events");push("Done");
-    push("show_choose_");check(atlas,"idle-bands");push("show_band_20");push("Done");
+    wspr::IdleTest::bandEditor(atlas,false,push);
+    push("moreMaps");wspr::IdleTest::bandEditor(atlas,true,push);push("moreMaps");
+    push("show_choose_");
+    for(auto label:atlas.findChildren<QLabel*>())if(label->isVisible())assert(!label->text().contains(QChar(0x2026)));
+    push("show_band_Single");push("show_band_20");push("Done");push("Done");
     wspr::IdleTest::checkDraft(atlas);
     assert(atlas.findChild<QPushButton*>("mainFull_regular")->isChecked());
     check(atlas,"idle-map-options");
@@ -686,6 +1090,9 @@ int main(int argc,char **argv) {
             if(!b->isChecked())b->click();
         }
         tap("show_skip_");check(local,"radio-only-rotation");
+        wspr::IdleTest::checkMapHelp(local,false,false);
+        tap("moreMaps");check(local,"radio-only-prediction-help");
+        wspr::IdleTest::checkMapHelp(local,false,true);tap("moreMaps");
         tap("showOnK4");
         assert(local.findChild<QWidget*>("idleMap")->isVisible());
         check(local,"radio-only-playing");tap("Next");tap("Pause");tap("Resume");tap("Exit full");
@@ -744,6 +1151,7 @@ int main(int argc,char **argv) {
     conf["alertRx"]=true;conf["alertTx"]=true;conf["alertXray"]=true;conf["alertRegional"]=true;
     event["settings"]=conf;
     event["inbox"]=alerts;atlas.ingest(event);push("Conditions");
+    wspr::IdleTest::monitorAlerts(event);
     check(atlas,"alerts-badge");push("Alerts 8");check(atlas,"alerts-list");
     push("Active   2");check(atlas,"alerts-active");
     push("History   6");check(atlas,"alerts-history");push("Clear History");

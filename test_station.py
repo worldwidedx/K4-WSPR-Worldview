@@ -171,6 +171,78 @@ class StationTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn(b'G4ABC',data)
         self.assertEqual(len(data)%4,0)
 
+    async def test_dormant_station(self):
+        s=self.s
+        self.assertTrue(s.can_sleep())
+        for key in ('monitor','armed','owner','transmitting','busy'):
+            with patch.object(s,key,True):self.assertFalse(s.can_sleep(),key)
+        with self.assertRaises(Exception):station.validate(dict(s.cfg,dormant=1))
+        async def save(**changes):
+            await s.command(dict(op='save',config=dict(s.cfg,**changes)),None)
+        await save(dormant=False)
+        self.assertFalse(s.can_sleep())
+        legacy=s.cfg.copy()
+        del legacy['dormant']
+        await s.command(dict(op='save',config=legacy),None)
+        self.assertFalse(s.cfg['dormant'])
+        await save(dormant=True,psk=True,wsprnet=True)
+        self.assertTrue(s.can_sleep())
+        with patch.object(station.reports,'heard',return_value=[]) as heard:
+            task=asyncio.create_task(s.refresh())
+            try:
+                await asyncio.sleep(.02)
+                heard.assert_not_called()
+                await save(lookup=True)
+                self.assertFalse(s.can_sleep())
+                for _ in range(50):
+                    if heard.called:break
+                    await asyncio.sleep(.01)
+                heard.assert_called_once_with('K1ABC','FN42')
+            finally:
+                task.cancel()
+                await asyncio.gather(task,return_exceptions=True)
+
+    async def test_only_hidden_idle_panel_stops_heartbeat(self):
+        s=self.s
+        class Writer:
+            def write(self,data):self.reply=json.loads(data)
+            async def drain(self):pass
+            def close(self):pass
+        async def poll(hidden):
+            reader=asyncio.StreamReader()
+            writer=Writer()
+            reader.feed_data((json.dumps(dict(op='poll',session=4,hidden=hidden))+'\n').encode())
+            reader.feed_eof()
+            await s.client(reader,writer)
+            return writer.reply
+        self.assertNotIn('parked',await poll(False))
+        reply=await poll(True)
+        self.assertTrue(reply['parked'])
+        self.assertEqual(reply['session'],4)
+        for op in ('monitor','calibrate','tune'):
+            s.operation=op
+            with patch.object(s,'monitor',True):
+                self.assertNotIn('parked',await poll(True))
+        s.cfg.update(lookup=True)
+        self.assertNotIn('parked',await poll(True))
+
+    async def test_monitor_wakes_idle_watchdog(self):
+        s=self.s
+        watchdog=asyncio.create_task(s.watchdog_delay())
+        await asyncio.sleep(.01)
+        self.assertFalse(watchdog.done())
+        done=asyncio.Event()
+        async def hold(op,band):await done.wait()
+        with patch.object(s,'operate',hold):
+            await s.command(dict(op='monitor'),object())
+            try:
+                await asyncio.wait_for(watchdog,.5)
+                with patch.object(asyncio,'sleep',new_callable=AsyncMock) as pause:
+                    await s.watchdog_delay()
+                    pause.assert_awaited_once_with(.35)
+            finally:
+                done.set()
+                await s.monitor
     def test_waterfall_two_wspr_tones(self):
         water=Waterfall()
         noise=random.Random(1234)

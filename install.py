@@ -27,10 +27,12 @@ def upgrade(root,previous,backup,stage=False):
     old=json.loads(previous.read_text())
     files=json.loads((here/'manifest.json').read_text())
     retired=set(old)-set(files)
-    if retired-{'opt/k4-fn-row/apps.d/41-world.app'}:raise RuntimeError('Cannot retire unknown files')
+    tables={'opt/k4-world/'+fmt%i for i in range(1,13) for fmt in ('ionos%02d.bin','COEFF%02dW.txt')}
+    if retired-tables-{'opt/k4-fn-row/apps.d/41-world.app'}:raise RuntimeError('Cannot retire unknown files')
     for name in retired:
         dest=root/name
-        if dest.resolve()!=dest or digest(dest)!=old[name] or dest.read_bytes()!=b'/opt/k4-world/plugins/generic/libk4world.so k4world\n':
+        if dest.resolve()!=dest or digest(dest)!=old[name]:raise RuntimeError('Unexpected file '+name)
+        if name not in tables and dest.read_bytes()!=b'/opt/k4-world/plugins/generic/libk4world.so k4world\n':
             raise RuntimeError('Unexpected WorldView registration')
     changed=[]
     for name,sha in files.items():
@@ -67,7 +69,11 @@ def upgrade(root,previous,backup,stage=False):
     for name in changed:
         if name in old:
             (backup/name).parent.mkdir(parents=True,exist_ok=True)
-            shutil.copy2(root/name,backup/name)
+            # The v0.2.0 monthly tables are immutable. Retain rollback links
+            # during migration without writing another full set to the SSD.
+            if name in tables and backup.stat().st_dev==(root/name).stat().st_dev:
+                os.link(root/name,backup/name)
+            else:shutil.copy2(root/name,backup/name)
     done=[]
     try:
         for name in changed:
@@ -115,6 +121,9 @@ def manage(root,remove,stage):
         for name in files:
             if (root/name).exists():
                 (root/name).unlink()
+        sys.path.insert(0,str(here/'payload'/app))
+        import wspr_admin
+        wspr_admin.remove_hf_cache(root)
         for group in (app,world):
             for folder in (group/'plugins/generic',group/'plugins',group):
                 if (root/folder).exists() and not any((root/folder).iterdir()):
@@ -164,11 +173,20 @@ if __name__=='__main__':
             old=root/app/'station.py'
             old.write_text('previous')
             previous[str(app/'station.py')]=digest(old)
+            retired=root/world/'ionos04.bin'
+            retired.write_bytes(b'old month')
+            previous[retired.relative_to(root).as_posix()]=digest(retired)
             (root/'old.json').write_text(json.dumps(previous))
             upgrade(root,root/'old.json',root/'backup',True)
             assert not legacy.exists() and (root/'backup'/row/legacy.name).exists()
+            assert not retired.exists() and (root/'backup'/world/retired.name).read_bytes()==b'old month'
             assert (root/'backup'/app/'station.py').read_text()=='previous'
+            cache=root/worlddata/'hf'
+            cache.mkdir()
+            for name in ('ionos01.bin','COEFF01W.txt','ionos02.bin.part'):(cache/name).write_bytes(b'cached')
+            (cache/'keep').write_bytes(b'private')
             manage(root,True,True)
+            assert list(cache.iterdir())==[cache/'keep']
             assert (root/data/'sample').read_text()=='saved'
             assert (root/worlddata/'sample').read_text()=='saved'
             assert not (root/unit).exists()

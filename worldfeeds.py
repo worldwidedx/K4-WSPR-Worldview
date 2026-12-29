@@ -15,6 +15,7 @@ from wspr import DIALS
 NOAA='https://services.swpc.noaa.gov/'
 KC='https://prop.kc2g.com/'
 GRID=re.compile('[A-R]{2}[0-9]{2}([A-X]{2})?')
+CALL=re.compile('[A-Za-z0-9/-]{1,20}')
 def get(url):
     req=urllib.request.Request(url,headers={'User-Agent':'K4-WorldView/1.0'})
     with urllib.request.urlopen(req,timeout=12) as r:
@@ -78,25 +79,40 @@ def nearby(grid):
             result.append(chr(65+x//10)+chr(65+y//10)+str(x%10)+str(y%10))
     return result
 
-def regional(grid):
+def regional(grid,previous=None):
     # Request only public grid cells. No operator callsign, credentials or exact QTH.
     if not GRID.fullmatch(grid):raise ValueError('grid')
-    cells=','.join("'%s'"%s for s in nearby(grid))
+    area=nearby(grid)
+    cells=','.join("'%s'"%s for s in area)
+    local=set(area)
     q=("SELECT toUnixTimestamp(time) AS epoch, tx_sign, tx_loc, rx_sign, rx_loc, frequency AS freq, snr "
        "FROM wspr.rx WHERE time >= now() - INTERVAL 15 MINUTE AND "
        "(substring(tx_loc,1,4) IN (%s) OR substring(rx_loc,1,4) IN (%s)) "
        "ORDER BY time DESC LIMIT 1800 FORMAT JSONEachRow"%(cells,cells))
     raw=get('https://db1.wspr.live/?'+urllib.parse.urlencode(dict(query=q)))[0]
+    # The 15-minute query overlaps two earlier polls. Only skip byte-for-byte
+    # matches from the last committed batch. A corrected report is still new.
+    lines=raw.splitlines()
+    overlaps={}
+    if previous:
+        overlaps={line:previous[line] for line in lines if line in previous}
+        lines=[line for line in lines if line not in overlaps]
     result=[]
-    for line in raw.splitlines():
-        r=json.loads(line)
-        if not all(GRID.fullmatch(r[k].upper()) for k in ('tx_loc','rx_loc')):continue
-        if not all(re.fullmatch('[A-Za-z0-9/-]{1,20}',r[k]) for k in ('tx_sign','rx_sign')):continue
+    # Decode JSONEachRow in one pass, using one grid lookup for the whole reply.
+    reports=json.loads(b'['+b','.join(lines)+b']')
+    if len(reports)!=len(lines):raise ValueError('expected one report per line')
+    for line,r in zip(lines,reports):
+        tx=r['tx_loc'].upper()
+        if not GRID.fullmatch(tx) or not GRID.fullmatch(r['rx_loc'].upper()):continue
+        if not CALL.fullmatch(r['tx_sign']) or not CALL.fullmatch(r['rx_sign']):continue
         for k in ('freq','epoch','snr'):r[k]=int(r[k])
-        r['nearTx']=r['tx_loc'][:4].upper() in nearby(grid)
+        r['nearTx']=tx[:4] in local
         r['public']=True
         result.append(r)
-    return dict(epoch=int(time.time()),spots=result)
+        if previous is not None:overlaps[line]=r['epoch']
+    feed=dict(epoch=int(time.time()),spots=result)
+    if previous is not None:feed['_lines']=overlaps
+    return feed
 
 def sensors(grid):
     raw=json.loads(get(KC+'api/stations.json')[0])

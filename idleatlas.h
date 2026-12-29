@@ -1,18 +1,24 @@
 #pragma once
-#include "spotmap.h"
+#include "hfmap.h"
 #include <QPushButton>
 #include <QLabel>
 #include <QJsonDocument>
 #include <QTimer>
 
 namespace wspr {
+inline double monitorMapScale(QSize size){
+    return qBound(.90,qMin(size.height()/1080.,size.width()/1920.),1.65);
+}
 // A separate map keeps slideshow gestures, zoom and timers out of manual use.
 class IdleAtlas final:public QWidget {
     friend struct IdleTest;
     QJsonObject state,settings,options,feeds,dials;
     QJsonArray lastPosition;
-    QStringList views,bands;
-    const QStringList hf={"160","80","40","30","20","17","15","12","10"};
+    struct Slide { QString layer,group; };
+    QVector<Slide> tour;
+    QStringList liveCycle,predictionCycle,compare;
+    int hours=1;
+    const QStringList hf=liveHF();
     int index=0;
     qint64 deadline=0,stamp=0;
     bool external,full=false,paused=false,started=false;
@@ -35,11 +41,77 @@ class IdleAtlas final:public QWidget {
             if(occupied!=map->reserved){map->reserved=occupied;map->update();}
         }
     }
-    QString view()const{return special.isEmpty()?views.value(index%qMax(1,views.size()),"WSPR"):special;}
+    const Slide &current()const{return tour.at(index%tour.size());}
+    QString view()const{return special.isEmpty()?current().layer:special;}
+    int count()const{return tour.size()*hours;}
+    QString selection(bool planning)const{
+        auto b=planning?predictionBand(options):options.value("band").toString("All");
+        if(b!="Follow")return b;
+        auto radio=state["radio"].toString();
+        return !planning && radio=="60"?QString():radio;
+    }
+    void buildTour(){
+        tour.clear();
+        auto maps=options.value("maps").toArray();
+        if(maps.isEmpty())maps.append("WSPR");
+        hours=maps.contains("Forecast")?24:1;
+        auto live=selection(false),plan=selection(true);
+        liveCycle=rotationBands(options,false);predictionCycle=rotationBands(options,true);
+        compare=comparisonBands(options);
+        bool hasLive=false,hasPlan=false;
+        for(auto item:maps){
+            if(!hfMaps().contains(item.toString()))hasLive=true;
+            else if(item!="Best")hasPlan=true;
+        }
+        if((!hasLive || live!="Rotate") && (!hasPlan || plan!="Rotate")){
+            for(auto item:maps)tour.append(Slide{item.toString(),{}});
+            return;
+        }
+        // One pass in frequency order. The two checklists are membership
+        // filters, never independent counters. Preserve the user's map order
+        // inside each band and show the multi-band comparison just once.
+        auto order=hfBands()+QStringList{"6"};
+        bool bestAdded=false;
+        for(const auto &b:order){
+            bool showLive=hasLive && (live=="Rotate"?liveCycle.contains(b):live==b);
+            bool showPlan=hasPlan && (plan=="Rotate"?predictionCycle.contains(b):plan==b);
+            if(!showLive && !showPlan)continue;
+            bool first=tour.isEmpty();
+            for(auto item:maps){
+                auto v=item.toString();
+                if(v=="Best"){
+                    if(bestAdded || (hasPlan && !showPlan && !plan.isEmpty()))continue;
+                    bestAdded=true;
+                }else if(hfMaps().contains(v)){
+                    if(!showPlan && !(first && plan.isEmpty()))continue;
+                    if(plan=="Rotate" && b=="60" && v=="Compare")continue;
+                }else{
+                    if(!showLive && live!="All" && !(first && live.isEmpty()))continue;
+                    if(live=="Rotate" && b=="6" && v!="WSPR" && v!="RX" && v!="TX" && v!="Openings")continue;
+                }
+                tour.append(Slide{v,b});
+            }
+        }
+        // A rotating list always has at least two bands, so a supported layer
+        // remains even if the first band was observation-only.
+        if(tour.isEmpty())tour.append(Slide{maps.first().toString(),{}});
+    }
+    QString mapBand(bool planning)const{
+        auto b=selection(planning);
+        if(b=="Rotate"){
+            const auto &cycle=planning?predictionCycle:liveCycle;
+            auto group=current().group;
+            return cycle.contains(group)?group:QString();
+        }
+        return b;
+    }
     QString band()const{
         if(!overrideBand.isEmpty())return overrideBand;
-        auto b=bands.value(index/qMax(1,views.size()),"All");
-        return b=="Follow"?state["radio"].toString():b;
+        auto v=view();
+        auto b=mapBand(hfMaps().contains(v));
+        if(v=="Best" && !compare.contains(b))
+            return compare.contains("20")?QString("20"):compare.first();
+        return b;
     }
     int interval()const{return options.value("seconds").toInt(60);}
     QJsonObject feed(QString key)const{return feeds[key].toObject();}
@@ -80,6 +152,8 @@ class IdleAtlas final:public QWidget {
         return rows;
     }
     bool available(QString v,QString b)const{
+        if(hfMaps().contains(v))return (v=="Best" || hfBands().contains(b)) && !state["grid"].toString().isEmpty()
+            && (v!=frame.view || b!=frame.band || !frame.data.contains("error"));
         if(v=="Greyline")return true;
         if(v=="Aurora")return fresh("aurora",5400) && !feed("aurora")["cells"].toArray().isEmpty();
         if(v=="Absorption")return fresh("drap",1800) && !feed("drap")["cells"].toArray().isEmpty();
@@ -103,11 +177,13 @@ class IdleAtlas final:public QWidget {
     }
     void skipMissing(int step){
         if(!options.value("skip").toBool(true))return;
-        int count=views.size()*bands.size();
-        for(int i=0;i<count;++i){
+        int original=index,total=count();
+        // Check one sweep only, even if the forecast has 24 more hours.
+        for(int i=0;i<tour.size();++i){
             if(available(view(),band()))return;
-            index=(index+count+step)%count;
+            index=(index+total+step)%total;
         }
+        index=original;
     }
     void advance(int step){
         if(!started)return;
@@ -116,8 +192,7 @@ class IdleAtlas final:public QWidget {
             return;
         }
         map->dismiss();
-        int count=views.size()*bands.size();
-        if(special.isEmpty())index=(index+step+count)%count;
+        if(special.isEmpty())index=(index+step+count())%count();
         special.clear();eventLabel.clear();overrideBand.clear();openingArea.clear();
         skipMissing(step);
         deadline=stamp+interval();paintMap();
@@ -140,7 +215,7 @@ class IdleAtlas final:public QWidget {
                 if(name=="Opening")openingArea=label;
             }
         };
-        auto b=band();
+        auto b=mapBand(false),prediction=mapBand(true);
         auto flux=feed("xray")["points"].toArray();
         if(fresh("xray",1800) && !flux.isEmpty() && flux.last().toArray().at(1).toDouble()>=1e-5)
             trigger("Flare","flare","Absorption","Flare",b);
@@ -150,6 +225,12 @@ class IdleAtlas final:public QWidget {
             if(item["current"].toBool() && item["status"]=="Active" && stamp-item["first"].toDouble()<900 &&
                (b=="All" || ob==b))
                 trigger("Opening","open"+QString::number(item["id"].toInt()),"Openings",item["region"].toString(),ob);
+        }
+        for(auto val:state["hfEvents"].toArray()){
+            auto item=val.toObject();
+            auto name=item["event"].toString(),ob=item["band"].toString();
+            if(name=="Better"?compare.contains(ob):ob==prediction)
+                trigger(name,name+ob,name=="Better"?"Best":name=="Surprise"?"Compare":"Reliability",name,ob);
         }
         auto trend=state["trend"].toObject();
         for(auto h:hf)if((b=="All"||b==h) && trend[h+"coverage"].toDouble()>=.15 && fresh("model",3600)){
@@ -193,14 +274,24 @@ class IdleAtlas final:public QWidget {
         if(!started)return;
         auto v=view(),b=band();
         bool ready=available(v,b);
+        bool planning=hfMaps().contains(v);
+        // Tapping a destination works while waiting for the prediction grid too.
+        map->predictionMap=planning;
+        // A forecast occupies one normal map slot. Compare each selected band
+        // at the same lead time before moving on to the next forecast hour.
+        int lead=v=="Forecast"?index/tour.size():0;
+        frame.select(v,b,lead,compare);
+        if(planning && v!="Best")b=frame.band;
         bool obs=v=="RX"||v=="TX"||v=="WSPR"||v=="Openings";
         auto grid=state["grid"].toString();
         bool combine=!obs && options.value("overlay").toBool();
         auto rows=(combine||obs)?observations(v,b):QJsonArray{};
+        if(planning && (combine || v=="Compare"))rows=matchingSpots(state,v=="Best"?"All":frame.band,v=="Compare",
+            v=="Best" && compare.size()<hfBands().size()?compare:QStringList{});
         map->reports.load(state["call"].toString().isEmpty()?"@":state["call"].toString(),grid,rows);
         map->combine=combine;map->solarOnly=!obs;map->greyline=v=="Greyline";
         map->focusEvent=v=="Openings";map->timeCursor=0;
-        map->predictions.clear();map->overlay=QImage();
+        map->predictions.clear();map->overlay=QImage();map->hfGrid=QImage();
         map->regional=fresh("model",3600)?feed("model"):QJsonObject{};
         map->sites=sites();map->setBand(dials[b].toInt());
         if(map->showingMuf()!=(v=="MUF"))map->setIonosphere(v=="MUF");
@@ -238,18 +329,30 @@ class IdleAtlas final:public QWidget {
             ((v=="Paths" || obs) && grid.isEmpty())?"Set your station grid in Setup":
             (v=="Paths" && fresh("model",3600) && !state["routes"].toArray().isEmpty())?"No supported F2 paths at this frequency":
             obs?"No matching recent reports":b.isEmpty()?"Waiting for K4 band":"No current data for this map";
-        if(combine && !rows.isEmpty())note+="   ·   White WSPR";
+        if(planning){
+            note=frame.paint(map,state);
+            if(combine && v!="Compare")map->combine=true;
+        }else{map->hfLegend.clear();map->hfWarn.clear();map->hfCompare=false;}
+        if(combine && !rows.isEmpty() && v!="Compare")note+="   ·   White WSPR";
         QString name=v=="Paths"?"Predicted F2 paths":v=="WSPR"?"WSPR RX + TX":
             v=="RX"||v=="TX"?"WSPR "+v:v=="Openings"?"Band openings":v;
         QString bandText=b.isEmpty()?"Follow K4":b=="All"?"All bands":b+" m";
         auto heading=(eventLabel.isEmpty()?QString():eventLabel+"   /   ")+name+"   ·   "+bandText;
+        if(planning){
+            heading=(v=="Compare"?QString("Predicted vs observed"):hfName(v));
+            if(v!="Best")heading+="  ·  "+(frame.band.isEmpty()?QString("Follow K4"):frame.band+" m");
+            else if(compare.size()<hfBands().size())heading+=QString("  ·  %1 bands").arg(compare.size());
+            if(v=="Forecast")heading+=lead?QString("  ·  +%1 h").arg(lead):QString("  ·  This hour");
+            else if(frame.data.contains("ssn"))heading+="   "+frame.data["mode"].toString()+" "+QString::number(frame.data["watts"].toDouble())+" W";
+            if(!eventLabel.isEmpty())heading=eventLabel+"   ·   "+heading;
+        }
         title->setText(title->fontMetrics().elidedText(heading,Qt::ElideRight,title->width()-14));
         legend->setText(legend->fontMetrics().elidedText(note,Qt::ElideRight,legend->width()-12));
         map->update();
     }
     void layout(){
         if(external){
-            double factor=qBound(.90,qMin(height()/1080.,width()/1920.),1.65);
+            double factor=monitorMapScale(size());
             auto px=[factor](int n){return qRound(n*factor);};
             int h=px(38),edge=px(14),gap=px(8),bar=full?0:2*edge+h;
             map->hdmiScale=factor;
@@ -285,6 +388,9 @@ class IdleAtlas final:public QWidget {
         pause->setGeometry(767,y,114,46);next->setGeometry(887,y,98,46);
     }
 public:
+    HFFrame frame;
+    SpotMap *chart()const{return map;}
+    void refreshHF(){if(started)paintMap();}
     void motion(){
         if(!external)return;
         if(!controlsVisible){controlsVisible=true;navigation();}
@@ -298,6 +404,7 @@ public:
     explicit IdleAtlas(QWidget *parent,bool hdmi):QWidget(parent),external(hdmi){
         setGeometry(parent->rect());map=new SpotMap(this,415);map->setObjectName("idleMap");
         map->atlas=map->night=map->idleMap=true;
+        attachLegend(map);
         map->advance=[this](int step){advance(step);};
         auto label=[this](int px,QString color){
             auto l=new QLabel(this);l->setAlignment(Qt::AlignCenter);l->setTextFormat(Qt::PlainText);
@@ -322,6 +429,7 @@ public:
     void start(){started=false;lastPosition=QJsonArray();map->dismiss();map->zoom(0);show();motion();}
     void sync(const QJsonObject &data,qint64 now,bool changed){
         bool timed=settings["externalIdle"].toInt()>0;
+        bool retuned=state.value("radio")!=data.value("radio");
         state=data;stamp=now;settings=data["settings"].toObject();
         if(settings.isEmpty())return;
         feeds=data["feeds"].toObject();dials=data["dials"].toObject();
@@ -330,13 +438,22 @@ public:
         auto newFull=settings[k+"Full"].toBool();
         if(!started || cfg!=options || data["settings"].toObject()[k+"Full"]!=savedFull){
             options=cfg;full=newFull;savedFull=settings[k+"Full"];layout();
-            views.clear();bands.clear();
-            for(auto v:cfg["maps"].toArray())views<<v.toString();
-            if(views.isEmpty())views<<"WSPR";
-            if(cfg["band"]=="Rotate")bands=hf;else bands<<cfg["band"].toString("All");
+            buildTour();
             index=0;special.clear();eventLabel.clear();overrideBand.clear();openingArea.clear();active.clear();
             started=true;paused=false;pause->setText("Pause");skipMissing(1);
             deadline=stamp+interval();changed=true;
+        }else if(retuned && (cfg["band"]=="Follow" || predictionBand(cfg)=="Follow")){
+            // Keep the displayed map and forecast hour if VFO A moves a
+            // followed layer to a different place in a mixed rotation.
+            auto old=current();
+            int hour=index/tour.size();
+            buildTour();
+            int pos=0;
+            for(int i=0;i<tour.size();++i)if(tour[i].layer==old.layer){
+                pos=i;
+                if(tour[i].group==old.group)break;
+            }
+            index=hour*tour.size()+pos;changed=true;
         }
         if(external && changed){
             auto position=settings["remember"].toBool()?data["position"].toArray():QJsonArray();
@@ -353,7 +470,7 @@ public:
             int unread=0;for(auto item:data["inbox"].toArray())unread+=item.toObject()["unread"].toBool();
             alerts->setText(unread>99?"Alerts 99+":unread?QString("Alerts %1").arg(unread):"Alerts");
         }
-        cycling=views.size()*bands.size()>1 || options.value("mode")=="Adaptive";
+        cycling=count()>1 || options.value("mode")=="Adaptive";
         navigation();
         if(map->viewingDetail())deadline=stamp+interval();
         if(!paused && cycling && stamp>=deadline){advance(1);return;}

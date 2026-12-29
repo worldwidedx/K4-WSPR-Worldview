@@ -54,7 +54,7 @@ class WorldPlugin final : public QGenericPlugin, public K4FnApp {
         if(socket.state()==QLocalSocket::UnconnectedState){
             response.start();socket.connectToServer("/run/k4-world/world.sock");
         }else if(socket.state()==QLocalSocket::ConnectedState && !socket.bytesToWrite())
-            socket.write("{\"op\":\"display\",\"screen\":\"main\"}\n");
+            socket.write("{\"op\":\"display\",\"screen\":\"main\",\"watch\":true}\n");
     }
     bool eventFilter(QObject *watched,QEvent *event) override {
         if(event->type()==QEvent::Move && watched==host && panel && panel->isVisible())
@@ -84,10 +84,16 @@ public:
         if(qApp->arguments().contains("PAN")){new wspr::MonitorController(this);return;}
         qApp->installEventFilter(this);
         connect(&socket,&QLocalSocket::connected,this,[this]{poll();});
-        connect(&socket,&QLocalSocket::disconnected,this,[this]{dismiss();idle.reset();});
+        connect(&socket,&QLocalSocket::disconnected,this,[this]{
+            dismiss();idle.reset();response.invalidate();
+            if(!timer.isActive())timer.start(1000);
+        });
         connect(&socket,&QLocalSocket::readyRead,this,[this]{
             while(socket.canReadLine()){
-                response.restart();apply(QJsonDocument::fromJson(socket.readLine()).object());
+                auto data=QJsonDocument::fromJson(socket.readLine()).object();
+                if(data["parked"].toBool()){timer.stop();response.invalidate();}
+                else response.restart();
+                apply(data);
             }
         });
         connect(&timer,&QTimer::timeout,this,[this]{poll();});

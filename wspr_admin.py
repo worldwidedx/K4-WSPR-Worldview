@@ -20,7 +20,8 @@ ARCHIVE='K4-WSPR-Install.zip'
 UNITS=('k4-world.service','k4-wspr.service')
 INVENTORY='opt/k4-wspr/inventory.json'
 PLUGINS=['opt/k4-'+n+'/plugins/generic/libk4'+n+'.so' for n in ('wspr','world')]
-FILES=set(PLUGINS+['etc/systemd/system/'+n for n in UNITS]+
+HF_DATA=['P1239-3 Decile Factors.txt']
+FILES=set(['opt/k4-world/'+n for n in HF_DATA+['hfdata.json','propagation.py','libhf.so']]+PLUGINS+['etc/systemd/system/'+n for n in UNITS]+
     ['opt/k4-fn-row/apps.d/40-wspr.app']+
     ['opt/k4-world/'+n for n in 'worldfeeds.py openings.py countries.json worldservice.py'.split()]+
     ['opt/k4-wspr/'+n for n in ('station.py driver.py wspr.py reports.py stream.py night.jpg day.jpg '
@@ -163,6 +164,15 @@ def apply(root,old,new,refresh):
         control('start',*reversed(UNITS))
         raise RuntimeError('Change cancelled. Previous files restored. Check the radio and try again.') from exc
 
+def remove_hf_cache(root):
+    folder=root/'var/local/k4-world/hf'
+    if folder.resolve()!=folder or not folder.is_dir():return
+    for name in HF_DATA+[fmt%i for i in range(1,13) for fmt in ('ionos%02d.bin','COEFF%02dW.txt')]:
+        for candidate in (name,name+'.part'):
+            path=folder/candidate
+            if path.is_file() and not path.is_symlink():path.unlink()
+    if not any(folder.iterdir()):folder.rmdir()
+
 def main(args):
     action,pid=args[0],int(args[1])
     require(action in ('scan','check','upgrade','remove'),'Invalid action.')
@@ -174,6 +184,7 @@ def main(args):
     require(args[2:]==[result['ticket']],'The drive or installation changed. Check again.')
     lcd(pid)
     apply(root,old,new,lambda:os.kill(pid,signal.SIGTERM))
+    if action=='remove':remove_hf_cache(root)
     return {'done':True}
 
 if __name__=='__main__':

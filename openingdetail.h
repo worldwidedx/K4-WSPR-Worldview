@@ -2,7 +2,8 @@
     QWidget *openingPage,*stationPage;
     SpotMap *openingMap;
     TrendPlot *openingGraph;
-    QLabel *openingTitle,*phase,*openingSummary,*openingTime,*openingHint,*listPosition;
+    QLabel *openingTitle,*phase,*openingSummary,*openingTime,*openingHint,*listPosition,*stationTitle;
+    QPushButton *openingBack,*stationBack,*openingMinus,*openingPlus;
     QPushButton *stationsButton,*propagationButton,*allButton,*fitButton,*prevReports,*nextReports;
     QVector<QPushButton*> stationRows;
     QJsonObject opening;
@@ -30,7 +31,7 @@
         socket.write(QJsonDocument(req).toJson(QJsonDocument::Compact)+"\n");
     }
     void makeOpening(){
-        button(openingPage,{32,40,132,50},"‹ Alerts",[this]{requestId=-1;page(inboxPage);refreshInbox();});
+        openingBack=button(openingPage,{32,40,132,50},"‹ Alerts",[this]{requestId=-1;page(inboxPage);refreshInbox();});
         openingTitle=label(openingPage,{179,36,628,56},"",23);
         phase=label(openingPage,{810,39,182,51},"",18);
         phase->setAlignment(Qt::AlignCenter);
@@ -50,25 +51,32 @@
             allButton->setText(openingMap->showContext?"Focus":"Show all");
             openingMap->fitEvent(openingMap->showContext);drawOpening();
         },true);
-        button(openingPage,{691,510,76,55},"−",[this]{openingMap->zoom(1/1.5);});
+        openingMinus=button(openingPage,{691,510,76,55},"−",[this]{openingMap->zoom(1/1.5);});
         fitButton=button(openingPage,{777,510,129,55},"Fit paths",[this]{
             openingMap->dismiss();
-            if(solarEvent)openingMap->zoom(0);else openingMap->fitEvent(openingMap->showContext);
+            if(solarEvent || openingMap->planPath)openingMap->zoom(0);else openingMap->fitEvent(openingMap->showContext);
         });
-        button(openingPage,{916,510,76,55},"+",[this]{openingMap->zoom(1.5);});
-        button(stationPage,{32,40,160,50},"‹ Opening",[this]{page(openingPage);});
-        label(stationPage,{211,39,760,52},"Supporting reports    ·    Tap a report to locate the station",18);
-        for(int i=0;i<7;i++){
+        openingPlus=button(openingPage,{916,510,76,55},"+",[this]{openingMap->zoom(1.5);});
+        stationBack=button(stationPage,{32,40,160,50},"‹ Opening",[this]{page(openingPage);});
+        stationTitle=label(stationPage,{211,39,760,52},"Supporting reports    ·    Tap a report to locate the station",18);
+        setStationRows(7);
+        listPosition=label(stationPage,{32,511,592,55},"",17,"#91dbd8");
+        prevReports=button(stationPage,{643,511,168,55},"Previous",[this]{reportOffset=qMax(0,reportOffset-stationRows.size());fillStations();});
+        nextReports=button(stationPage,{821,511,171,55},"Next",[this]{reportOffset+=stationRows.size();fillStations();});
+    }
+    void setStationRows(int count){
+        while(stationRows.size()>count)delete stationRows.takeLast();
+        for(int i=stationRows.size();i<count;i++){
             auto b=button(stationPage,{32,102+i*56,960,52},"",[this,i]{
                 auto row=records.at(reportOffset+i).toObject();
                 page(openingPage);openingMap->fitEvent();openingMap->openRecord(row);
             });
-            b->setStyleSheet("QPushButton{background:#102537;color:#ecf5fa;border:none;border-left:3px solid #6fd4bc;text-align:left;padding-left:14px;font:bold 16px 'DejaVu Sans'}");
+            QString style="QPushButton{background:#102537;color:#ecf5fa;border:none;border-left:3px solid #6fd4bc;text-align:left;padding-left:14px;";
+            if(!external)style+="font:bold 16px 'DejaVu Sans'";
+            b->setStyleSheet(style+"}");
             b->setObjectName("evidence"+QString::number(i));stationRows.append(b);
         }
-        listPosition=label(stationPage,{32,511,592,55},"",17,"#91dbd8");
-        prevReports=button(stationPage,{643,511,168,55},"Previous",[this]{reportOffset=qMax(0,reportOffset-7);fillStations();});
-        nextReports=button(stationPage,{821,511,171,55},"Next",[this]{reportOffset+=7;fillStations();});
+        reportOffset=reportOffset/count*count;
     }
     void fillStations(){
         for(int i=0;i<stationRows.size();i++){
@@ -80,10 +88,11 @@
                 .arg(when(r["epoch"].toDouble()),r["tx_sign"].toString(),r["rx_sign"].toString(),
                      QString::number(r["freq"].toVariant().toLongLong()/1e6,'f',6)).arg(r["snr"].toInt())
                 .arg(r["tx_loc"].toString()+" → "+r["rx_loc"].toString());
-            button->setText(button->fontMetrics().elidedText(text,Qt::ElideRight,916));
+            button->setText(button->fontMetrics().elidedText(text,Qt::ElideRight,button->width()-44));
         }
-        prevReports->setEnabled(reportOffset>0);nextReports->setEnabled(reportOffset+7<records.size());
-        put(listPosition,QString("%1 – %2 of %3   ·   Transmitter → Receiver").arg(reportOffset+1).arg(qMin(records.size(),reportOffset+7)).arg(records.size()));
+        int end=reportOffset+stationRows.size();
+        prevReports->setEnabled(reportOffset>0);nextReports->setEnabled(end<records.size());
+        put(listPosition,QString("%1 – %2 of %3   ·   Transmitter → Receiver").arg(reportOffset+1).arg(qMin(records.size(),end)).arg(records.size()));
     }
     void showOpening(QJsonObject item){
         if(item["id"].toInt()!=requestId || inboxPage->isHidden())return;
@@ -95,11 +104,12 @@
         put(openingTitle,solarEvent?"Solar activity   ·   Elevated X-rays":band+" m    ·    "+(regionName.isEmpty()?item["source"].toString():regionName));
         auto status=eventStatus(item);
         auto color=status=="Active"?"#77e6be":status=="Fading"?"#ffce70":status=="Predicted"?"#81caff":"#b7c7da";
-        phase->setStyleSheet(QString("background:#12283b;border-radius:5px;color:%1;font:bold 17px 'DejaVu Sans'").arg(color));
+        phase->setStyleSheet(QString("background:#12283b;border-radius:5px;color:%1;font:bold %2px 'DejaVu Sans'").arg(color).arg(external?qRound(16*monitorMapScale(size())):17));
         put(phase,status.toUpper());
         put(openingTime,(item["recovered"].toBool()?QString("First retained   "):QString("First detected   "))+when(item["first"].toDouble())+" UTC      ·      Last observed   "+when(item["last"].toDouble())+" UTC");
         auto m=openingMap;
         m->dismiss();m->zoom(0);m->miles=map->miles;m->borders=map->borders;m->labels=map->labels;
+        m->planPath=false;
         m->timeCursor=item["last"].toDouble();m->showContext=false;
         records=item["reports"].toArray();
         QString call=item["call"].toString();if(call.isEmpty())call="@";
@@ -139,6 +149,14 @@
             openingGraph->heading="Saved GOES X-ray flux   ·   log10 W/m²";openingGraph->update();
             put(openingSummary,QString("X-ray threshold crossed    ·    Peak in saved window %1 W/m²").arg(peak,0,'g',3));
         }else put(openingSummary,"Earlier alert   ·   No supporting snapshot was saved by the previous version.");
+        if(item.contains("reference")){
+            auto loc=item["reference"].toString();
+            m->planPath=location(loc,m->planEnd);m->planLong=item["arc"].toInt()==1;
+            m->zoom(0);
+            put(openingSummary,QString("%1    ·    %2% reliability to %3    ·    %4 UTC").arg(item["source"].toString()).arg(qRound(item["rel"].toDouble())).arg(loc,when(item["forecast"].toDouble())));
+            put(openingTime,QString("Gold reference path    ·    %1    ·    %2 supporting WSPR reports").arg(m->planLong?"Long path":"Short path").arg(records.size()));
+            fitButton->setText("Reset");
+        }
         page(openingPage);drawOpening();
     }
     void drawOpening(){
@@ -153,7 +171,8 @@
         }else if(layer){
             m->coverage((dial(opening["band"].toString())+1500)/1e6);
             put(openingHint,"Saved F2 model   ·   "+when(m->regional["epoch"].toDouble())+" UTC   ·   Teal predicted    Amber marginal");
-        }else if(m->focusEvent){
+        }else if(m->planPath)put(openingHint,"The prediction samples one grid in this region. Reports may be elsewhere in the region.");
+        else if(m->focusEvent){
             put(openingHint,m->showContext?"All sampled paths at detection   ·   Gray paths provide context     Teal RX     Gold TX":
                 "Shading follows reported grids    ·    Teal RX     Gold TX    ·    Tap a station for signal details");
         }else put(openingHint,graph?"NOAA GOES    ·    X-ray flux at detection":"");

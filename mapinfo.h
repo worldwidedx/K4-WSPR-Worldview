@@ -1,4 +1,5 @@
 #pragma once
+#include <functional>
 #include <QHash>
 #include <QLabel>
 #include <QPushButton>
@@ -48,13 +49,14 @@ class MapInfo final:public QWidget {
     QVector<MapItem> items;
     int current=0;
     QLabel *title,*source,*place,*position,*signal,*when,*page;
-    QPushButton *prev,*next;
+    QPushButton *prev,*next,*plan;
     static void put(QLabel *l,QString text){
         l->setText(l->fontMetrics().elidedText(text,Qt::ElideRight,l->width()));
     }
     void showItem(){
         auto item=items[current];
         auto r=item.data;
+        title->resize(analyze?181:280,32);
         put(title,item.title);
         put(source,item.source);
         const auto p=item.pos;
@@ -84,6 +86,7 @@ class MapInfo final:public QWidget {
                 (r["snr"].isDouble()?QString("    %1 dB").arg(r["snr"].toInt()):"")+
                 (r["power"].isDouble()?QString("    %1 dBm").arg(r["power"].toInt()):""));
         }
+        plan->setVisible(bool(analyze));
         prev->setVisible(items.size()>1);
         next->setVisible(items.size()>1);
         page->setVisible(items.size()>1);
@@ -92,6 +95,7 @@ class MapInfo final:public QWidget {
         parentWidget()->update();
     }
 public:
+    std::function<void(QPointF,QString)> analyze;
     bool miles=false;
     QPointF home;
     explicit MapInfo(QWidget *map):QWidget(map){
@@ -117,6 +121,8 @@ public:
             auto b=new QPushButton(text,this);b->setGeometry(r);return b;
         };
         auto close=button({302,12,92,50},"Close");
+        plan=button({202,12,92,50},"Predict");plan->hide();
+        connect(plan,&QPushButton::clicked,this,[this]{if(analyze && !items.isEmpty())analyze(selected(),items[current].title);});
         prev=button({14,213,116,46},"Previous");
         next=button({278,213,116,46},"Next");
         connect(close,&QPushButton::clicked,this,[this]{hide();parentWidget()->update();});

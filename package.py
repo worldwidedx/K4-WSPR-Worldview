@@ -48,7 +48,22 @@ with tempfile.TemporaryDirectory() as temp:
     shutil.copyfile(root/'k4-world.service',unit/'k4-world.service')
     for name in ('worldservice.py','worldfeeds.py','openings.py','countries.json'):
         shutil.copyfile(root/name,payload/'opt/k4-world'/name)
-    # Keep the update compatible with the fixed file inventory on existing K4s.
+    world=payload/'opt/k4-world'
+    shutil.copyfile(root/'propagation.py',world/'propagation.py')
+    shutil.copyfile(build/'libhf.so',world/'libhf.so')
+    hf={}
+    for name in admin.HF_DATA:
+        shutil.copyfile(build/'itu/P372/Data'/name,world/name)
+        hf[name]=admin.sha((world/name).read_bytes())
+    # Only the signed hashes are shipped. Monthly reference files are cached
+    # on demand in the service data directory, outside the software inventory.
+    import build_hf
+    assert subprocess.check_output(['git','-C',str(build/'itu'),'rev-parse','HEAD']).decode().strip()==build_hf.REV
+    for i in range(1,13):
+        for name in ('ionos%02d.bin'%i,'COEFF%02dW.txt'%i):
+            hf[name]=admin.sha(subprocess.check_output(['git','-C',str(build/'itu'),'show',build_hf.REV+':P372/Data/'+name]))
+    hf['revision']=build_hf.REV
+    (world/'hfdata.json').write_text(json.dumps(hf,sort_keys=True))
     service=payload/'opt/k4-world/worldservice.py'
     marker='from clockdata import ZONE_BANDS, ZONE_RULES'
     assert service.read_text().count(marker)==1
@@ -73,11 +88,12 @@ with tempfile.TemporaryDirectory() as temp:
     source.mkdir()
     for rel in ('receiver/cty.dat','LICENSES/cty.dat_copyright.txt'):
         shutil.copyfile(root.parent/'K4 Firmware/kui-ft8'/rel,source/Path(rel).name)
-    for mask in ('*.py','*.cpp','*.h','*.json','*.app','*.service','land.inc'):
+    for mask in ('*.py','*.c','*.cpp','*.h','*.json','*.app','*.service','land.inc'):
         for f in root.glob(mask):
             if mask=='*.json' and f.name not in ('wspr.json','world.json','countries.json'):
                 continue
             shutil.copyfile(f,source/f.name)
+    shutil.copyfile(build/'itu/README.md',source/'ITU-R-HF-README.md')
     shutil.copyfile(ft/'fnapp.h',source/'fnapp.h')
     decoder=root.parent/'K4-WSJT-X'
     for pattern in ('DecoderEngine.h','lib/lookup3.*','lib/wsprd/*.c','lib/wsprd/*.h'):

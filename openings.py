@@ -59,7 +59,10 @@ def bearing(grid,loc):
     return ('N','NE','E','SE','S','SW','W','NW')[round(angle*4/math.pi)%8]
 
 
-def groups(cache,now):
+def groups(cache,now,include_hf=True):
+    if include_hf and hasattr(cache,'hf'):
+        import propagation
+        yield from propagation.signals(cache,now)
     prefs=cache.cfg
     cfg=cache.station.get('config',{})
     call=cfg.get('call','')
@@ -195,7 +198,9 @@ def evaluate(cache,now):
         for key,fields,items in pending:
             old=cache.alerts.get(key,{})
             # Reuse the same alert and read flag across short regional gaps.
-            merge=(old and fields['source']=='Regional' and cache.cfg['alertRepeat']>0
+            if key.startswith('HF|') and old and old['current'] and old['last']>fields['last']:
+                fields['last']=old['last']
+            merge=(old and key.startswith('HF|') and (old['current'] or fields['last']-old['last']<max(1,cache.cfg['alertRepeat'])*3600)) or (old and fields['source']=='Regional' and cache.cfg['alertRepeat']>0
                    and fields['last']-old['last']<3600*cache.cfg['alertRepeat'])
             if old and not merge and (not old['current'] or fields['last']-old['last']>=(3600 if key.startswith('F2') else 1800)):
                 old.update(current=False,status='Historical')
@@ -212,7 +217,8 @@ def evaluate(cache,now):
                 old=dict(id=cache.sequence,unread=True,first=min((int(r['epoch']) for r in items),default=fields['last']))
             if old.get('last',0)>fields['last']:continue
             marker=(len(items),fields['last'])
-            if old.get('marker')==list(marker) and old.get('status')==fields['status']:continue
+            if key.startswith('HF|'):marker+=(fields['forecast'],fields['rel'])
+            if old.get('current') and old.get('marker')==list(marker) and old.get('status')==fields['status']:continue
             row=dict(old,current=True,marker=list(marker),**fields)
             if old.get('marker')!=row['marker']:save(cache,row,items,now)
             cache.alerts[key]=row

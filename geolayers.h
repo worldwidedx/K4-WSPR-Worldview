@@ -59,7 +59,7 @@ public:
     }
     bool atlas=false,miles=false,borders=false,labels=true,maiden=false,rings=false,heat=false,solarOnly=false;
     qint64 timeCursor=0;
-    QImage overlay;
+    QImage overlay,hfGrid;
     QJsonArray nations;
     QVector<QPainterPath> countries;
     double hdmiScale=0;
@@ -117,6 +117,20 @@ public:
         }
     }
     void ground(QPainter &p){
+        if(!hfGrid.isNull()){
+            // Paint the padded cell grid directly into the HDMI viewport. The
+            // extra column at each end blends across the date line at any zoom.
+            p.save();p.setRenderHint(QPainter::SmoothPixmapTransform);
+            QRectF area(origin,QSizeF(width()*scale,height()*scale));
+            double pad=area.width()/(hfGrid.width()-2);
+            auto draw=[&](QRectF r){
+                p.save();p.setClipRect(r,Qt::IntersectClip);
+                p.drawImage(r.adjusted(-pad,0,pad,0),hfGrid);p.restore();
+            };
+            draw(area);
+            if(area.right()<width())draw(area.translated(area.width(),0));
+            p.restore();
+        }
         if(!overlay.isNull()){
             p.save();p.setRenderHint(QPainter::SmoothPixmapTransform);
             QRectF area(origin,QSizeF(width()*scale,height()*scale));

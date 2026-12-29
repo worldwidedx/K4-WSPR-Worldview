@@ -23,7 +23,7 @@ import reports
 BASE=Path(__file__).resolve().parent
 DEFAULT=dict(call='',grid='',band='20',power=37,hz=1500,pct=20,hop=False,balanced=True,
              bands=['20'],dawn=['20'],dusk=['20'],night=['20'],rxonly=[],
-             psk=False,wsprnet=False,lookup=False,solar=False,idle=0)
+             psk=False,wsprnet=False,lookup=False,solar=False,idle=0,dormant=True)
 PREFERRED=['160','80','60','40','30','20','17','15','12','10']
 
 
@@ -232,6 +232,8 @@ class Station:
         self.armed=self.once=False
         self.slot=None
         self.jobs=set()
+        self.settings_changed=asyncio.Event()
+        self.wake_watchdog=asyncio.Event()
         self.queues={dest:asyncio.Queue(maxsize=1000) for dest in ('wsprnet','psk')}
         self.sent_count=dict.fromkeys(self.queues,0)
         self.unverified=set()
@@ -373,9 +375,27 @@ class Station:
                 queue.task_done()
             await asyncio.sleep(.15)
 
+    def can_sleep(self):
+        return self.cfg['dormant'] and not (self.cfg['lookup'] or self.monitor or self.armed
+                or self.owner or self.transmitting or self.busy)
+
+    async def watchdog_delay(self):
+        if not self.can_sleep():
+            await asyncio.sleep(.35)
+            return
+        # Preserve the six-second systemd watchdog. Any radio operation
+        # immediately wakes the fast controller heartbeat check.
+        self.wake_watchdog.clear()
+        try:await asyncio.wait_for(self.wake_watchdog.wait(),2)
+        except asyncio.TimeoutError:pass
+
     async def refresh(self):
         last={}
         while True:
+            if self.cfg['dormant'] and not self.cfg['lookup']:
+                self.settings_changed.clear()
+                await self.settings_changed.wait()
+                continue
             args=self.cfg['call'],self.cfg['grid']
             if self.cfg['lookup'] and time.monotonic()>=last.get(args,0):
                 try:
@@ -544,12 +564,15 @@ class Station:
             require(not self.monitor,'Stop before Setup')
             cfg=cmd['config']
             cfg.setdefault('balanced',self.cfg['balanced'])
+            cfg.setdefault('dormant',self.cfg['dormant'])
             validate(cfg)
             k4.write_json(self.data/'station.json',cfg)
             if (cfg['call'],cfg['grid'])!=(self.cfg['call'],self.cfg['grid']):
                 self.outbound=[]
                 self.muf={}
             self.cfg=cfg
+            self.settings_changed.set()
+            self.wake_watchdog.set()
             self.band=cfg['band']
             self.revision+=1
             self.status='Settings saved'
@@ -568,6 +591,7 @@ class Station:
             self.armed=op=='tune'
             self.band=band
             self.monitor=asyncio.create_task(self.operate(op,band))
+            self.wake_watchdog.set()
             await asyncio.sleep(0)
             return
         if op in ('arm','next'):
@@ -624,6 +648,11 @@ class Station:
                 result=self.snapshot(cmd.get('revision'),cmd.get('preview'))
                 result['error']=error
                 result['reply']=cmd.get('op')
+                # Only acknowledge a hidden poll sent after any earlier
+                # control commands. Never park an active controller's heartbeat.
+                if cmd.get('op')=='poll' and cmd.get('hidden') is True and self.can_sleep():
+                    result['parked']=True
+                    result['session']=cmd.get('session')
                 writer.write(json.dumps(result).encode()+b'\n')
                 await asyncio.wait_for(writer.drain(),2)
         except (OSError,ValueError,asyncio.TimeoutError):
@@ -658,7 +687,7 @@ class Station:
                 k4.notify('WATCHDOG=1')
                 if self.monitor and time.monotonic()-self.heartbeat>2.5:
                     await self.halt(True)
-                await asyncio.sleep(.35)
+                await self.watchdog_delay()
         await self.halt(True)
         for job in list(self.jobs):
             job.cancel()
