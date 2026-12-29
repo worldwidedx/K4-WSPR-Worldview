@@ -65,7 +65,7 @@ class Rescue(unittest.TestCase):
         with zipfile.ZipFile(r.HERE.parent / "dist/K4-WSPR-SystemRescue.zip") as z:
             z.extractall(temp.name)
         sp.run(["sha256sum", "--quiet", "-c", "SHA256SUMS"], cwd=self.kit, check=True)
-        sp.run(["bash", "-n", "start"], cwd=self.kit, check=True)
+        sp.run(["bash", "-n", "Install-K4-WSPR"], cwd=self.kit, check=True)
         self.files, self.host = r.package(self.kit)
         self.put("etc/hostname", b"test-k4\n")
         self.put("etc/fstab", b"/dev/sda4 / ext4 defaults 0 1\n")

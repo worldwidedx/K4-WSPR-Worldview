@@ -15,10 +15,10 @@ def build():
     host = root.parent / "K4 Firmware/K4-FT8" / offline.HOST.name
     target = root / "dist/K4-WSPR-SystemRescue.zip"
     target.parent.mkdir(exist_ok=True)
-    inputs = [here / "start", here / "offline.py", root / "wspr_admin.py",
+    inputs = [here / "Install-K4-WSPR", here / "offline.py", root / "wspr_admin.py",
               root / "wspr_update.py", host, root / "build/K4-WSPR-Install.zip"]
     contents = {p.name: p.read_bytes() for p in inputs}
-    for name in ("start", "offline.py", "wspr_admin.py", "wspr_update.py"):
+    for name in ("Install-K4-WSPR", "offline.py", "wspr_admin.py", "wspr_update.py"):
         contents[name] = contents[name].replace(b"\r\n", b"\n")
     contents["SHA256SUMS"] = "".join(
         f"{offline.sha(data)}  {name}\n" for name, data in contents.items()).encode()

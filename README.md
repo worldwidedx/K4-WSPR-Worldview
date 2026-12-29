@@ -11,7 +11,7 @@ WSPR and WorldView share one **Fn** button. Use [SystemRescue for the first inst
 **Prepare the USB stick**
 
 1. Reuse the writable SystemRescue stick from the [K4 MIDI and Keyboard Mapper](https://github.com/worldwidedx/K4-MIDI-Keyboard-Mapper#1-make-the-bootable-installer-usb). To make a new one, download [SystemRescue for amd64](https://www.system-rescue.org/Download/) and follow the [USB instructions](https://www.system-rescue.org/Installing-SystemRescue-on-a-USB-memory-stick/). On Windows, choose **ISO Image mode** in Rufus. **Creating a new boot stick erases the selected drive.**
-2. Download [**K4-WSPR-SystemRescue.zip**](dist/K4-WSPR-SystemRescue.zip) and check its [SHA-256 checksum](dist/K4-WSPR-SystemRescue.zip.sha256). Extract it to the top level of the stick. You should see `K4-WSPR/start` beside the other files in `K4-WSPR`. Leave the inner `K4-WSPR-Install.zip` zipped. Eject the stick.
+2. Download [**K4-WSPR-SystemRescue.zip**](dist/K4-WSPR-SystemRescue.zip) and check its [SHA-256 checksum](dist/K4-WSPR-SystemRescue.zip.sha256). Extract it to the top level of the stick. Check that the `K4-WSPR` folder contains `Install-K4-WSPR`. Leave the inner `K4-WSPR-Install.zip` zipped. Eject the stick.
 
 **Install on the K4**
 
@@ -19,7 +19,7 @@ WSPR and WorldView share one **Fn** button. Use [SystemRescue for the first inst
 2. At the rescue prompt, enter this one command.
 
    ```sh
-   bash /run/archiso/bootmnt/K4-WSPR/start
+   bash /run/archiso/bootmnt/K4-WSPR/Install-K4-WSPR
    ```
 
 3. Choose the K4’s internal **ext4** root partition from the list. Check the partition and hostname shown after the read-only check. If both are correct, type the exact **INSTALL** confirmation shown. If unsure, press **Ctrl+C** before confirming.
